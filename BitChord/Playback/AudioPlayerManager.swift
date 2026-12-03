@@ -35,6 +35,7 @@ final class AudioPlayerManager: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
+    private var resourceLoader: StreamResourceLoader?
 
     init() {
         configureAudioSession()
@@ -166,8 +167,16 @@ final class AudioPlayerManager: ObservableObject {
             } else {
                 let resolved = try await StreamResolver.shared.resolve(videoId: song.videoId, title: song.title, artist: song.artist)
                 activeStreamInfo = resolved
-                let asset = AVURLAsset(url: resolved.url, options: ["AVURLAssetHTTPHeaderFieldsKey": resolved.headers])
-                item = AVPlayerItem(asset: asset)
+                if resolved.mimeType.contains("mpegURL") {
+                    self.resourceLoader = nil
+                    item = AVPlayerItem(url: resolved.url)
+                } else {
+                    let loader = StreamResourceLoader(url: resolved.url, headers: resolved.headers, mimeType: resolved.mimeType)
+                    self.resourceLoader = loader
+                    let asset = AVURLAsset(url: loader.customAssetURL())
+                    asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "com.music.bitchord.loader.delegate"))
+                    item = AVPlayerItem(asset: asset)
+                }
             }
 
             if let timeObserver, let player {
@@ -215,7 +224,14 @@ final class AudioPlayerManager: ObservableObject {
                 if item.status == .failed {
                     self?.isBuffering = false
                     self?.isPlaying = false
-                    self?.playbackError = item.error?.localizedDescription ?? "AVPlayer failed to load stream"
+                    if let err = item.error as NSError? {
+                        let underlying = (err.userInfo[NSUnderlyingErrorKey] as? NSError)?.localizedDescription
+                        self?.playbackError = [err.localizedDescription, underlying, "(\(err.domain): \(err.code))"]
+                            .compactMap { $0 }
+                            .joined(separator: " ")
+                    } else {
+                        self?.playbackError = "AVPlayer failed to load stream"
+                    }
                 }
             }
         }

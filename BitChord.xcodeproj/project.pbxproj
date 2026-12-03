@@ -35,6 +35,7 @@
 		96E4EDBB55336BEA9E1EBAA2 /* EqualizerDSP.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB1AF69148DDB4D90219DAC7 /* EqualizerDSP.swift */; };
 		3566B140ACC696CC64DBA305 /* QueueTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = E81877B18BB37EBE484A7C05 /* QueueTimeline.swift */; };
 		9A0C93ECF538BBB130287545 /* ServerClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76D5792E55758BAE5D804583 /* ServerClock.swift */; };
+		0D41E47C221E15235DAC8C8F /* StreamResourceLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F15B0E5C56CBAAD2E5363FB /* StreamResourceLoader.swift */; };
 		9A21DB1A80757BCFDD68B9BC /* CommonComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = C95F6B1E35205083EE25BCD5 /* CommonComponents.swift */; };
 		907974B6E04C2B1D89A9C856 /* PillSegmentedControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D32F7D6196558D1A2C16654 /* PillSegmentedControl.swift */; };
 		330F91B20E4F3E8A9AC39787 /* SignInWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C23840A039296FF57C52B69 /* SignInWebView.swift */; };
@@ -84,6 +85,7 @@
 		EB1AF69148DDB4D90219DAC7 /* EqualizerDSP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/EqualizerDSP.swift"; sourceTree = "<group>"; };
 		E81877B18BB37EBE484A7C05 /* QueueTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/QueueTimeline.swift"; sourceTree = "<group>"; };
 		76D5792E55758BAE5D804583 /* ServerClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/ServerClock.swift"; sourceTree = "<group>"; };
+		8F15B0E5C56CBAAD2E5363FB /* StreamResourceLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/StreamResourceLoader.swift"; sourceTree = "<group>"; };
 		C95F6B1E35205083EE25BCD5 /* CommonComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Components/CommonComponents.swift"; sourceTree = "<group>"; };
 		2D32F7D6196558D1A2C16654 /* PillSegmentedControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Components/PillSegmentedControl.swift"; sourceTree = "<group>"; };
 		5C23840A039296FF57C52B69 /* SignInWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Components/SignInWebView.swift"; sourceTree = "<group>"; };
@@ -156,6 +158,7 @@
 				EB1AF69148DDB4D90219DAC7 /* EqualizerDSP.swift */,
 				E81877B18BB37EBE484A7C05 /* QueueTimeline.swift */,
 				76D5792E55758BAE5D804583 /* ServerClock.swift */,
+				8F15B0E5C56CBAAD2E5363FB /* StreamResourceLoader.swift */,
 				C95F6B1E35205083EE25BCD5 /* CommonComponents.swift */,
 				2D32F7D6196558D1A2C16654 /* PillSegmentedControl.swift */,
 				5C23840A039296FF57C52B69 /* SignInWebView.swift */,
@@ -284,6 +287,7 @@
 				96E4EDBB55336BEA9E1EBAA2 /* EqualizerDSP.swift in Sources */,
 				3566B140ACC696CC64DBA305 /* QueueTimeline.swift in Sources */,
 				9A0C93ECF538BBB130287545 /* ServerClock.swift in Sources */,
+				0D41E47C221E15235DAC8C8F /* StreamResourceLoader.swift in Sources */,
 				9A21DB1A80757BCFDD68B9BC /* CommonComponents.swift in Sources */,
 				907974B6E04C2B1D89A9C856 /* PillSegmentedControl.swift in Sources */,
 				330F91B20E4F3E8A9AC39787 /* SignInWebView.swift in Sources */,
