@@ -55,7 +55,7 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
     private func handle(_ loadingRequest: AVAssetResourceLoadingRequest) async {
         if let info = loadingRequest.contentInformationRequest {
             do {
-                let (data, http) = try await fetchRange(start: 0, end: 1)
+                let (data, http) = try await fetchRange(start: 0, end: 65535)
                 if let rangeHeader = http.value(forHTTPHeaderField: "Content-Range"),
                    let totalStr = rangeHeader.split(separator: "/").last,
                    let total = Int64(totalStr) {
@@ -110,6 +110,7 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
 
     private func fetchRange(start: Int64, end: Int64) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: originalURL)
+        req.assumesHTTP3Capable = false
         req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         let (data, resp) = try await session.data(for: req)

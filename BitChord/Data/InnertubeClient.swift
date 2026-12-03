@@ -276,6 +276,7 @@ actor InnertubeClient {
     ) async throws -> Data {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.assumesHTTP3Capable = false
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(musicOrigin, forHTTPHeaderField: "Origin")
         req.setValue("\(musicOrigin)/", forHTTPHeaderField: "Referer")

@@ -29,6 +29,18 @@ actor StreamResolver {
 
     private let profiles: [PlayerProfile] = [
         PlayerProfile(
+            name: "IOS_HLS",
+            clientName: "IOS",
+            clientVersion: "21.29.1",
+            clientId: "5",
+            userAgent: "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
+            osName: "iOS",
+            osVersion: "18.5.0.22F76",
+            deviceModel: "iPhone16,2",
+            isEmbedded: false,
+            preferHls: true
+        ),
+        PlayerProfile(
             name: "ANDROID_VR",
             clientName: "ANDROID_VR",
             clientVersion: "1.65.10",
@@ -51,18 +63,6 @@ actor StreamResolver {
             deviceModel: "Quest 3",
             isEmbedded: false,
             preferHls: false
-        ),
-        PlayerProfile(
-            name: "IOS_HLS",
-            clientName: "IOS",
-            clientVersion: "21.29.1",
-            clientId: "5",
-            userAgent: "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
-            osName: "iOS",
-            osVersion: "18.5.0.22F76",
-            deviceModel: "iPhone16,2",
-            isEmbedded: false,
-            preferHls: true
         ),
         PlayerProfile(
             name: "ANDROID_TESTSUITE",
@@ -178,6 +178,7 @@ actor StreamResolver {
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.assumesHTTP3Capable = false
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(profile.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
@@ -287,6 +288,7 @@ actor StreamResolver {
 
         var req = URLRequest(url: stream.url)
         req.httpMethod = "GET"
+        req.assumesHTTP3Capable = false
         req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         for (k, v) in stream.headers { req.setValue(v, forHTTPHeaderField: k) }
         guard let (data, resp) = try? await session.data(for: req),
