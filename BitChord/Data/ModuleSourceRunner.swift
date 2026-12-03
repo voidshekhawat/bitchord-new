@@ -16,24 +16,17 @@ struct ModuleStreamResult: Sendable {
     let headers: [String: String]
 }
 
-final class ModuleSourceRunner: @unchecked Sendable {
+actor ModuleSourceRunner {
     static let shared = ModuleSourceRunner()
 
-    private let lock = NSLock()
     private var sources: [ModuleSourceConfig] = []
 
     func configure(sources: [ModuleSourceConfig]) {
-        lock.lock()
         self.sources = sources
-        lock.unlock()
     }
 
-    func resolveStream(title: String, artist: String, videoId: String) async -> ModuleStreamResult? {
-        lock.lock()
-        let active = sources.filter(\.isEnabled)
-        lock.unlock()
-
-        for source in active {
+    func resolveStream(title: String, artist: String, videoId: String) -> ModuleStreamResult? {
+        for source in sources where source.isEnabled {
             if let result = evaluate(source: source, title: title, artist: artist, videoId: videoId) {
                 return result
             }
