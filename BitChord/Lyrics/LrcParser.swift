@@ -86,7 +86,7 @@ enum LrcParser {
                 endMs: line.endMs,
                 text: lead,
                 words: line.words,
-                background: LyricLine(timeMs: line.timeMs, endMs: line.endMs, text: bgText),
+                background: BackgroundLyricLine(timeMs: line.timeMs, endMs: line.endMs, text: bgText),
                 alignment: line.alignment,
                 agent: line.agent,
                 isGap: line.isGap

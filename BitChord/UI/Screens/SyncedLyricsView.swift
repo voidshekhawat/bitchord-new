@@ -2,7 +2,6 @@ import SwiftUI
 
 struct SyncedLyricsView: View {
     @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var lyricsRepo: LyricsRepository
 
     let song: Song
     @State private var result: LyricsResult?

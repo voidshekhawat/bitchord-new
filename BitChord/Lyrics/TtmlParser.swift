@@ -69,7 +69,7 @@ final class TtmlParser: NSObject, XMLParserDelegate {
             let leadText = currentWords.isEmpty
                 ? currentTextBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
                 : currentWords.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
-            let bgLine: LyricLine? = currentBgWords.isEmpty ? nil : LyricLine(
+            let bgLine: BackgroundLyricLine? = currentBgWords.isEmpty ? nil : BackgroundLyricLine(
                 timeMs: currentBgWords.first?.startMs ?? currentPBeginMs,
                 endMs: currentBgWords.last?.endMs,
                 text: currentBgWords.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines),

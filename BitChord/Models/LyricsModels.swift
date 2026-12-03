@@ -11,13 +11,25 @@ enum LyricAlignment: String, Codable, Sendable {
     case trailing
 }
 
+struct BackgroundLyricLine: Hashable, Codable, Sendable {
+    let timeMs: Int64
+    var endMs: Int64? = nil
+    let text: String
+    var words: [LyricWord] = []
+
+    func flattened() -> String {
+        if words.isEmpty { return text }
+        return words.map(\.text).joined()
+    }
+}
+
 struct LyricLine: Identifiable, Hashable, Codable, Sendable {
     var id: String { "\(timeMs)-\(text.prefix(16))" }
     let timeMs: Int64
     var endMs: Int64? = nil
     let text: String
     var words: [LyricWord] = []
-    var background: LyricLine? = nil
+    var background: BackgroundLyricLine? = nil
     var alignment: LyricAlignment = .leading
     var agent: String? = nil
     var isGap: Bool = false
