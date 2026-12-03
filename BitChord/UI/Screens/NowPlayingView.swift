@@ -30,6 +30,12 @@ struct NowPlayingView: View {
                         artworkSection(song)
                     }
 
+                    if let err = player.playbackError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                    }
                     titleAndLikeRow(song)
                     scrubberSection
                     transportControls

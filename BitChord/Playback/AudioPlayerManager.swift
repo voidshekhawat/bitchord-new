@@ -34,6 +34,7 @@ final class AudioPlayerManager: ObservableObject {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var statusObserver: NSKeyValueObservation?
 
     init() {
         configureAudioSession()
@@ -206,6 +207,15 @@ final class AudioPlayerManager: ObservableObject {
                 let dur = item.duration.seconds
                 if dur.isFinite && dur > 0 {
                     self.durationMs = Int64(dur * 1000)
+                }
+            }
+        }
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in
+                if item.status == .failed {
+                    self?.isBuffering = false
+                    self?.isPlaying = false
+                    self?.playbackError = item.error?.localizedDescription ?? "AVPlayer failed to load stream"
                 }
             }
         }

@@ -23,6 +23,7 @@ actor StreamResolver {
         let osName: String?
         let osVersion: String?
         let deviceModel: String?
+        let isEmbedded: Bool
     }
 
     private let profiles: [PlayerProfile] = [
@@ -34,7 +35,8 @@ actor StreamResolver {
             userAgent: "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
             osName: "iOS",
             osVersion: "18.5.0.22F76",
-            deviceModel: "iPhone16,2"
+            deviceModel: "iPhone16,2",
+            isEmbedded: false
         ),
         PlayerProfile(
             name: "ANDROID_VR",
@@ -44,17 +46,30 @@ actor StreamResolver {
             userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             osName: "Android",
             osVersion: "12L",
-            deviceModel: "Quest 3"
+            deviceModel: "Quest 3",
+            isEmbedded: false
         ),
         PlayerProfile(
-            name: "ANDROID_MUSIC",
-            clientName: "ANDROID_MUSIC",
-            clientVersion: "8.39.42",
-            clientId: "21",
-            userAgent: "com.google.android.apps.youtube.music/8.39.42 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip",
+            name: "ANDROID_VR_LEGACY",
+            clientName: "ANDROID_VR",
+            clientVersion: "1.43.32",
+            clientId: "28",
+            userAgent: "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)",
             osName: "Android",
-            osVersion: "15",
-            deviceModel: "Pixel 9 Pro"
+            osVersion: "12",
+            deviceModel: "Quest 3",
+            isEmbedded: false
+        ),
+        PlayerProfile(
+            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientVersion: "2.0",
+            clientId: "85",
+            userAgent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/76.0.3809.109 TV Safari/537.36",
+            osName: nil,
+            osVersion: nil,
+            deviceModel: nil,
+            isEmbedded: true
         )
     ]
 
@@ -87,15 +102,25 @@ actor StreamResolver {
         }
 
         let visitor = await InnertubeClient.shared.ensureVisitorData()
+        var lastReason = "No playable M4A/HLS audio stream returned"
+
         for profile in profiles {
-            if let stream = try? await fetchPlayerStream(videoId: videoId, profile: profile, visitorData: visitor, maxKbps: maxKbps) {
-                cache[videoId] = (stream, Date().addingTimeInterval(3600))
-                return stream
+            do {
+                if let stream = try await fetchPlayerStream(videoId: videoId, profile: profile, visitorData: visitor, maxKbps: maxKbps) {
+                    if await probeStream(stream) {
+                        cache[videoId] = (stream, Date().addingTimeInterval(3600))
+                        return stream
+                    } else {
+                        lastReason = "\(profile.name) returned 403 on media probe"
+                    }
+                }
+            } catch {
+                lastReason = "\(profile.name): \(error.localizedDescription)"
             }
         }
 
         throw NSError(domain: "StreamResolver", code: -1, userInfo: [
-            NSLocalizedDescriptionKey: "Unable to resolve playable audio stream for \(videoId)"
+            NSLocalizedDescriptionKey: "Playback failed (\(lastReason))"
         ])
     }
 
@@ -104,7 +129,7 @@ actor StreamResolver {
     }
 
     private func fetchPlayerStream(videoId: String, profile: PlayerProfile, visitorData: String?, maxKbps: Int) async throws -> ResolvedStream? {
-        guard let url = URL(string: "https://music.youtube.com/youtubei/v1/player?prettyPrint=false") else { return nil }
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return nil }
         var client: [String: Any] = [
             "clientName": profile.clientName,
             "clientVersion": profile.clientVersion,
@@ -116,11 +141,22 @@ actor StreamResolver {
         if let osVersion = profile.osVersion { client["osVersion"] = osVersion }
         if let deviceModel = profile.deviceModel { client["deviceModel"] = deviceModel }
 
+        var context: [String: Any] = ["client": client]
+        if profile.isEmbedded {
+            context["thirdParty"] = ["embedUrl": "https://www.youtube.com/watch?v=\(videoId)"]
+        }
+
         let body: [String: Any] = [
-            "context": ["client": client],
+            "context": context,
             "videoId": videoId,
+            "cpn": generateCpn(),
             "contentCheckOk": true,
-            "racyCheckOk": true
+            "racyCheckOk": true,
+            "playbackContext": [
+                "contentPlaybackContext": [
+                    "html5Preference": "HTML5_PREF_WANTS"
+                ]
+            ]
         ]
 
         var req = URLRequest(url: url)
@@ -133,58 +169,90 @@ actor StreamResolver {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, _) = try await session.data(for: req)
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let streamingData = json["streamingData"] as? [String: Any] else { return nil }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        guard let streamingData = json["streamingData"] as? [String: Any] else { return nil }
 
-        let audioConfig = ((json["playerConfig"] as? [String: Any])?["audioConfig"] as? [String: Any])
+        let audioConfig = (json["playerConfig"] as? [String: Any])?["audioConfig"] as? [String: Any]
         let loudnessDb = audioConfig?["loudnessDb"] as? Double
 
         let adaptive = streamingData["adaptiveFormats"] as? [[String: Any]] ?? []
-        let audioFormats = adaptive.filter {
-            ($0["mimeType"] as? String)?.hasPrefix("audio/") == true && ($0["url"] as? String) != nil
+        let regular = streamingData["formats"] as? [[String: Any]] ?? []
+
+        // iOS AVPlayer natively supports AAC/M4A (audio/mp4) and HLS, NOT WebM/Opus.
+        let m4aFormats = adaptive.filter {
+            let mime = ($0["mimeType"] as? String) ?? ""
+            return mime.contains("audio/mp4") && ($0["url"] as? String) != nil
         }
 
-        let sorted = audioFormats.sorted { a, b in
-            let aMime = (a["mimeType"] as? String) ?? ""
-            let bMime = (b["mimeType"] as? String) ?? ""
-            let aM4a = aMime.contains("mp4a")
-            let bM4a = bMime.contains("mp4a")
-            if aM4a != bM4a { return aM4a }
+        let sorted = m4aFormats.sorted { a, b in
             let aBitrate = ((a["bitrate"] as? Int) ?? 0) / 1000
             let bBitrate = ((b["bitrate"] as? Int) ?? 0) / 1000
             return aBitrate > bBitrate
         }
 
-        let underCeiling = sorted.first { ((($0["bitrate"] as? Int) ?? 0) / 1000) <= maxKbps } ?? sorted.last
-        guard let chosen = underCeiling,
-              let urlStr = chosen["url"] as? String,
-              let mediaUrl = URL(string: urlStr) else {
-            if let hlsStr = streamingData["hlsManifestUrl"] as? String, let hlsUrl = URL(string: hlsStr) {
-                return ResolvedStream(
-                    videoId: videoId,
-                    url: hlsUrl,
-                    headers: ["User-Agent": profile.userAgent],
-                    kbps: 128,
-                    mimeType: "application/x-mpegURL",
-                    loudnessDb: loudnessDb,
-                    clientName: profile.name,
-                    isLossless: false
-                )
-            }
-            return nil
+        if let chosen = sorted.first(where: { ((($0["bitrate"] as? Int) ?? 0) / 1000) <= maxKbps }) ?? sorted.last,
+           let urlStr = chosen["url"] as? String,
+           let mediaUrl = URL(string: urlStr) {
+            let kbps = ((chosen["bitrate"] as? Int) ?? 128_000) / 1000
+            let mime = (chosen["mimeType"] as? String) ?? "audio/mp4"
+            return ResolvedStream(
+                videoId: videoId,
+                url: mediaUrl,
+                headers: ["User-Agent": profile.userAgent],
+                kbps: kbps,
+                mimeType: mime,
+                loudnessDb: loudnessDb,
+                clientName: profile.name,
+                isLossless: false
+            )
         }
 
-        let kbps = ((chosen["bitrate"] as? Int) ?? 128_000) / 1000
-        let mime = (chosen["mimeType"] as? String) ?? "audio/mp4"
-        return ResolvedStream(
-            videoId: videoId,
-            url: mediaUrl,
-            headers: ["User-Agent": profile.userAgent],
-            kbps: kbps,
-            mimeType: mime,
-            loudnessDb: loudnessDb,
-            clientName: profile.name,
-            isLossless: false
-        )
+        // Fallback 1: HLS manifest (native AVPlayer support)
+        if let hlsStr = streamingData["hlsManifestUrl"] as? String, let hlsUrl = URL(string: hlsStr) {
+            return ResolvedStream(
+                videoId: videoId,
+                url: hlsUrl,
+                headers: ["User-Agent": profile.userAgent],
+                kbps: 128,
+                mimeType: "application/x-mpegURL",
+                loudnessDb: loudnessDb,
+                clientName: profile.name,
+                isLossless: false
+            )
+        }
+
+        // Fallback 2: Muxed MP4 format (e.g., itag 18) if adaptive M4A was absent
+        if let muxed = regular.first(where: { (($0["mimeType"] as? String)?.contains("video/mp4") == true) && ($0["url"] as? String) != nil }),
+           let urlStr = muxed["url"] as? String,
+           let mediaUrl = URL(string: urlStr) {
+            return ResolvedStream(
+                videoId: videoId,
+                url: mediaUrl,
+                headers: ["User-Agent": profile.userAgent],
+                kbps: ((muxed["bitrate"] as? Int) ?? 128_000) / 1000,
+                mimeType: (muxed["mimeType"] as? String) ?? "video/mp4",
+                loudnessDb: loudnessDb,
+                clientName: profile.name,
+                isLossless: false
+            )
+        }
+
+        return nil
+    }
+
+    private func probeStream(_ stream: ResolvedStream) async -> Bool {
+        if stream.mimeType.contains("mpegURL") { return true }
+        var req = URLRequest(url: stream.url)
+        req.httpMethod = "GET"
+        req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        for (k, v) in stream.headers { req.setValue(v, forHTTPHeaderField: k) }
+        guard let (_, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse else { return false }
+        return http.statusCode == 200 || http.statusCode == 206
+    }
+
+    private func generateCpn() -> String {
+        let chars = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        return String((0..<16).map { _ in chars.randomElement()! })
     }
 }
