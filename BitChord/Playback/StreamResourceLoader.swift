@@ -11,12 +11,18 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
     private let session: URLSession
     private let queue = DispatchQueue(label: "com.music.bitchord.resourceloader")
     private var cancelledIds: Set<ObjectIdentifier> = []
+    private var cachedContentLength: Int64 = 0
     private let maxChunkBytes: Int64 = 512 * 1024
 
     init(url: URL, headers: [String: String], mimeType: String) {
         self.originalURL = url
         self.headers = headers
         self.mimeType = mimeType
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let clen = comps.queryItems?.first(where: { $0.name == "clen" })?.value.flatMap(Int64.init),
+           clen > 0 {
+            self.cachedContentLength = clen
+        }
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 15
         self.session = URLSession(configuration: cfg)
@@ -58,9 +64,13 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
                 let (data, http) = try await fetchRange(start: 0, end: 65535)
                 if let rangeHeader = http.value(forHTTPHeaderField: "Content-Range"),
                    let totalStr = rangeHeader.split(separator: "/").last,
-                   let total = Int64(totalStr) {
+                   let total = Int64(totalStr), total > 0 {
+                    cachedContentLength = total
                     info.contentLength = total
+                } else if cachedContentLength > 0 {
+                    info.contentLength = cachedContentLength
                 } else if http.expectedContentLength > 0 {
+                    cachedContentLength = http.expectedContentLength
                     info.contentLength = http.expectedContentLength
                 }
                 info.isByteRangeAccessSupported = true
@@ -84,22 +94,29 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
         }
 
         var currentOffset = dataReq.requestedOffset
-        let totalLength = loadingRequest.contentInformationRequest?.contentLength ?? 0
-        let targetEnd: Int64 = dataReq.requestsAllDataToEndOfResource
-            ? (totalLength > 0 ? totalLength - 1 : currentOffset + maxChunkBytes - 1)
-            : (dataReq.requestedOffset + Int64(dataReq.requestedLength) - 1)
+        let targetEnd: Int64
+        if dataReq.requestsAllDataToEndOfResource {
+            targetEnd = cachedContentLength > 0 ? (cachedContentLength - 1) : Int64.max
+        } else {
+            targetEnd = dataReq.requestedOffset + Int64(dataReq.requestedLength) - 1
+        }
 
         while currentOffset <= targetEnd {
             if isCancelled(loadingRequest) { return }
-            let chunkEnd = min(currentOffset + maxChunkBytes - 1, targetEnd)
+            let chunkEnd = targetEnd == Int64.max
+                ? (currentOffset + maxChunkBytes - 1)
+                : min(currentOffset + maxChunkBytes - 1, targetEnd)
+            let expectedBytes = chunkEnd - currentOffset + 1
             do {
                 let (data, _) = try await fetchRange(start: currentOffset, end: chunkEnd)
                 if data.isEmpty { break }
                 dataReq.respond(with: data)
                 currentOffset += Int64(data.count)
-                if Int64(data.count) < (chunkEnd - (currentOffset - Int64(data.count)) + 1) {
+                if Int64(data.count) < expectedBytes {
                     break
                 }
+            } catch let nsErr as NSError where nsErr.code == 416 {
+                break
             } catch {
                 loadingRequest.finishLoading(with: error)
                 return
