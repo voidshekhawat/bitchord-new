@@ -25,6 +25,7 @@ actor StreamResolver {
         let deviceModel: String?
         let isEmbedded: Bool
         let preferHls: Bool
+        let isWeb: Bool
     }
 
     private let profiles: [PlayerProfile] = [
@@ -38,7 +39,21 @@ actor StreamResolver {
             osVersion: "12L",
             deviceModel: "Quest 3",
             isEmbedded: false,
-            preferHls: false
+            preferHls: false,
+            isWeb: false
+        ),
+        PlayerProfile(
+            name: "ANDROID",
+            clientName: "ANDROID",
+            clientVersion: "20.10.38",
+            clientId: "3",
+            userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US; Pixel 8) gzip",
+            osName: "Android",
+            osVersion: "14",
+            deviceModel: "Pixel 8",
+            isEmbedded: false,
+            preferHls: false,
+            isWeb: false
         ),
         PlayerProfile(
             name: "ANDROID_VR_LEGACY",
@@ -50,31 +65,8 @@ actor StreamResolver {
             osVersion: "12",
             deviceModel: "Quest 3",
             isEmbedded: false,
-            preferHls: false
-        ),
-        PlayerProfile(
-            name: "ANDROID_TESTSUITE",
-            clientName: "ANDROID_TESTSUITE",
-            clientVersion: "1.9",
-            clientId: "30",
-            userAgent: "com.google.android.youtube/1.9 (Linux; U; Android 11; en_US; Pixel 5) gzip",
-            osName: "Android",
-            osVersion: "11",
-            deviceModel: "Pixel 5",
-            isEmbedded: false,
-            preferHls: false
-        ),
-        PlayerProfile(
-            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientVersion: "2.0",
-            clientId: "85",
-            userAgent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/76.0.3809.109 TV Safari/537.36",
-            osName: nil,
-            osVersion: nil,
-            deviceModel: nil,
-            isEmbedded: true,
-            preferHls: false
+            preferHls: false,
+            isWeb: false
         ),
         PlayerProfile(
             name: "IOS_HLS",
@@ -86,14 +78,41 @@ actor StreamResolver {
             osVersion: "18.5.0.22F76",
             deviceModel: "iPhone16,2",
             isEmbedded: false,
-            preferHls: true
+            preferHls: true,
+            isWeb: false
+        ),
+        PlayerProfile(
+            name: "IOS_M4A",
+            clientName: "IOS",
+            clientVersion: "19.45.4",
+            clientId: "5",
+            userAgent: "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+            osName: "iOS",
+            osVersion: "18.1.0.22B83",
+            deviceModel: "iPhone16,2",
+            isEmbedded: false,
+            preferHls: false,
+            isWeb: false
+        ),
+        PlayerProfile(
+            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientVersion: "2.0",
+            clientId: "85",
+            userAgent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/76.0.3809.109 TV Safari/537.36",
+            osName: nil,
+            osVersion: nil,
+            deviceModel: nil,
+            isEmbedded: true,
+            preferHls: false,
+            isWeb: true
         )
     ]
 
     private var cache: [String: (stream: ResolvedStream, expiresAt: Date)] = [:]
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 10
+        cfg.timeoutIntervalForRequest = 12
         return URLSession(configuration: cfg)
     }()
 
@@ -118,26 +137,37 @@ actor StreamResolver {
             return stream
         }
 
-        let visitor = await InnertubeClient.shared.ensureVisitorData(refresh: true)
-        var lastReason = "No playable M4A/HLS audio stream returned"
+        var diagnostics: [String] = []
+        var openingFallback: ResolvedStream?
 
         for profile in profiles {
             do {
-                if let stream = try await fetchPlayerStream(videoId: videoId, profile: profile, visitorData: visitor, maxKbps: maxKbps) {
-                    if await probeStream(stream) {
-                        cache[videoId] = (stream, Date().addingTimeInterval(3600))
-                        return stream
-                    } else {
-                        lastReason = "\(profile.name) returned 403 on CDN probe"
-                    }
+                let (stream, status) = try await fetchPlayerStream(videoId: videoId, profile: profile, maxKbps: maxKbps)
+                guard let stream else {
+                    diagnostics.append("\(profile.name): \(status)")
+                    continue
                 }
+                let deepOk = await probeStream(stream, deepBoundary: true)
+                if deepOk {
+                    cache[videoId] = (stream, Date().addingTimeInterval(3600))
+                    return stream
+                }
+                if openingFallback == nil, await probeStream(stream, deepBoundary: false) {
+                    openingFallback = stream
+                }
+                diagnostics.append("\(profile.name): 403 at 1.5M")
             } catch {
-                lastReason = "\(profile.name): \(error.localizedDescription)"
+                diagnostics.append("\(profile.name): \(error.localizedDescription)")
             }
         }
 
+        if let openingFallback {
+            cache[videoId] = (openingFallback, Date().addingTimeInterval(600))
+            return openingFallback
+        }
+
         throw NSError(domain: "StreamResolver", code: -1, userInfo: [
-            NSLocalizedDescriptionKey: "Playback failed (\(lastReason))"
+            NSLocalizedDescriptionKey: "Playback failed (\(diagnostics.joined(separator: "; ")))"
         ])
     }
 
@@ -145,15 +175,16 @@ actor StreamResolver {
         cache.removeAll()
     }
 
-    private func fetchPlayerStream(videoId: String, profile: PlayerProfile, visitorData: String?, maxKbps: Int) async throws -> ResolvedStream? {
-        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else { return nil }
+    private func fetchPlayerStream(videoId: String, profile: PlayerProfile, maxKbps: Int) async throws -> (ResolvedStream?, String) {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
+            return (nil, "bad url")
+        }
         var client: [String: Any] = [
             "clientName": profile.clientName,
             "clientVersion": profile.clientVersion,
             "hl": LocaleTags.ytHl(LocaleTags.systemTag()),
             "gl": LocaleTags.ytGl(LocaleTags.systemTag())
         ]
-        if let visitorData { client["visitorData"] = visitorData }
         if let osName = profile.osName { client["osName"] = osName }
         if let osVersion = profile.osVersion { client["osVersion"] = osVersion }
         if let deviceModel = profile.deviceModel { client["deviceModel"] = deviceModel }
@@ -163,18 +194,20 @@ actor StreamResolver {
             context["thirdParty"] = ["embedUrl": "https://www.youtube.com/watch?v=\(videoId)"]
         }
 
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "context": context,
             "videoId": videoId,
             "cpn": generateCpn(),
             "contentCheckOk": true,
-            "racyCheckOk": true,
-            "playbackContext": [
+            "racyCheckOk": true
+        ]
+        if profile.isWeb {
+            body["playbackContext"] = [
                 "contentPlaybackContext": [
                     "html5Preference": "HTML5_PREF_WANTS"
                 ]
             ]
-        ]
+        }
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -183,12 +216,16 @@ actor StreamResolver {
         req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(profile.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
         req.setValue(profile.clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
-        if let visitorData { req.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id") }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, _) = try await session.data(for: req)
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let streamingData = json["streamingData"] as? [String: Any] else { return nil }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (nil, "invalid json")
+        }
+        let playStatus = ((json["playabilityStatus"] as? [String: Any])?["status"] as? String) ?? "UNKNOWN"
+        guard let streamingData = json["streamingData"] as? [String: Any] else {
+            return (nil, playStatus)
+        }
 
         let audioConfig = (json["playerConfig"] as? [String: Any])?["audioConfig"] as? [String: Any]
         let loudnessDb = audioConfig?["loudnessDb"] as? Double
@@ -196,7 +233,7 @@ actor StreamResolver {
         if profile.preferHls,
            let hlsStr = streamingData["hlsManifestUrl"] as? String,
            let hlsUrl = URL(string: hlsStr) {
-            return ResolvedStream(
+            return (ResolvedStream(
                 videoId: videoId,
                 url: hlsUrl,
                 headers: ["User-Agent": profile.userAgent],
@@ -205,7 +242,7 @@ actor StreamResolver {
                 loudnessDb: loudnessDb,
                 clientName: profile.name,
                 isLossless: false
-            )
+            ), "OK")
         }
 
         let adaptive = streamingData["adaptiveFormats"] as? [[String: Any]] ?? []
@@ -227,7 +264,7 @@ actor StreamResolver {
            let mediaUrl = URL(string: urlStr) {
             let kbps = ((chosen["bitrate"] as? Int) ?? 128_000) / 1000
             let mime = (chosen["mimeType"] as? String) ?? "audio/mp4"
-            return ResolvedStream(
+            return (ResolvedStream(
                 videoId: videoId,
                 url: mediaUrl,
                 headers: ["User-Agent": profile.userAgent],
@@ -236,11 +273,11 @@ actor StreamResolver {
                 loudnessDb: loudnessDb,
                 clientName: profile.name,
                 isLossless: false
-            )
+            ), "OK")
         }
 
         if let hlsStr = streamingData["hlsManifestUrl"] as? String, let hlsUrl = URL(string: hlsStr) {
-            return ResolvedStream(
+            return (ResolvedStream(
                 videoId: videoId,
                 url: hlsUrl,
                 headers: ["User-Agent": profile.userAgent],
@@ -249,13 +286,13 @@ actor StreamResolver {
                 loudnessDb: loudnessDb,
                 clientName: profile.name,
                 isLossless: false
-            )
+            ), "OK")
         }
 
         if let muxed = regular.first(where: { (($0["mimeType"] as? String)?.contains("video/mp4") == true) && ($0["url"] as? String) != nil }),
            let urlStr = muxed["url"] as? String,
            let mediaUrl = URL(string: urlStr) {
-            return ResolvedStream(
+            return (ResolvedStream(
                 videoId: videoId,
                 url: mediaUrl,
                 headers: ["User-Agent": profile.userAgent],
@@ -264,26 +301,26 @@ actor StreamResolver {
                 loudnessDb: loudnessDb,
                 clientName: profile.name,
                 isLossless: false
-            )
+            ), "OK")
         }
 
-        return nil
+        return (nil, "ciphered/no-m4a (\(playStatus))")
     }
 
-    private func probeStream(_ stream: ResolvedStream) async -> Bool {
+    private func probeStream(_ stream: ResolvedStream, deepBoundary: Bool) async -> Bool {
         if stream.mimeType.contains("mpegURL") {
             var req = URLRequest(url: stream.url)
+            req.assumesHTTP3Capable = false
             for (k, v) in stream.headers { req.setValue(v, forHTTPHeaderField: k) }
             guard let (_, resp) = try? await session.data(for: req),
                   let http = resp as? HTTPURLResponse else { return false }
             return (200...299).contains(http.statusCode)
         }
 
-        // Probe past the 1 MiB CDN auth boundary when clen allows, matching StreamResolver.kt
         let comps = URLComponents(url: stream.url, resolvingAgainstBaseURL: false)
         let clen = comps?.queryItems?.first(where: { $0.name == "clen" })?.value.flatMap(Int64.init)
         let boundary: Int64 = 1_572_864
-        let start: Int64 = (clen ?? 0) > (boundary + 16_384) ? boundary : 0
+        let start: Int64 = (deepBoundary && (clen ?? 0) > (boundary + 16_384)) ? boundary : 0
         let end = start + 16_383
 
         var req = URLRequest(url: stream.url)
