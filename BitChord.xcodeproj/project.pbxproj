@@ -49,6 +49,7 @@
 		7E8F46A9191893A17E2086D3 /* QueueSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66792B938B0F6E129F6C6D08 /* QueueSheetView.swift */; };
 		833D0167E3B9F9DE11FA4E95 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6198343F122D5A234670043E /* SearchView.swift */; };
 		7A89FA26059FA6F0ED8302ED /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77A32573471023D944F2B151 /* SettingsView.swift */; };
+		7AC7EBBEFB5465B092A99A3C /* SpotifyImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ADED8513FC7907F84BA85FC /* SpotifyImportSheet.swift */; };
 		93151476EEAE418326965B57 /* SyncedLyricsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EC139E824BB4A54D7584386 /* SyncedLyricsView.swift */; };
 		74EA2062683B8D685EA0037A /* ArtworkMeshBackdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = EACC1AA758DAA9AE95D75659 /* ArtworkMeshBackdrop.swift */; };
 		99A5EAC911452A8AD8BA3895 /* BitChordShapes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 719D774CD1B54954309CACD4 /* BitChordShapes.swift */; };
@@ -99,6 +100,7 @@
 		66792B938B0F6E129F6C6D08 /* QueueSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Screens/QueueSheetView.swift"; sourceTree = "<group>"; };
 		6198343F122D5A234670043E /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Screens/SearchView.swift"; sourceTree = "<group>"; };
 		77A32573471023D944F2B151 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Screens/SettingsView.swift"; sourceTree = "<group>"; };
+		2ADED8513FC7907F84BA85FC /* SpotifyImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Screens/SpotifyImportSheet.swift"; sourceTree = "<group>"; };
 		7EC139E824BB4A54D7584386 /* SyncedLyricsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Screens/SyncedLyricsView.swift"; sourceTree = "<group>"; };
 		EACC1AA758DAA9AE95D75659 /* ArtworkMeshBackdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Theme/ArtworkMeshBackdrop.swift"; sourceTree = "<group>"; };
 		719D774CD1B54954309CACD4 /* BitChordShapes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/Theme/BitChordShapes.swift"; sourceTree = "<group>"; };
@@ -172,6 +174,7 @@
 				66792B938B0F6E129F6C6D08 /* QueueSheetView.swift */,
 				6198343F122D5A234670043E /* SearchView.swift */,
 				77A32573471023D944F2B151 /* SettingsView.swift */,
+				2ADED8513FC7907F84BA85FC /* SpotifyImportSheet.swift */,
 				7EC139E824BB4A54D7584386 /* SyncedLyricsView.swift */,
 				EACC1AA758DAA9AE95D75659 /* ArtworkMeshBackdrop.swift */,
 				719D774CD1B54954309CACD4 /* BitChordShapes.swift */,
@@ -301,6 +304,7 @@
 				7E8F46A9191893A17E2086D3 /* QueueSheetView.swift in Sources */,
 				833D0167E3B9F9DE11FA4E95 /* SearchView.swift in Sources */,
 				7A89FA26059FA6F0ED8302ED /* SettingsView.swift in Sources */,
+				7AC7EBBEFB5465B092A99A3C /* SpotifyImportSheet.swift in Sources */,
 				93151476EEAE418326965B57 /* SyncedLyricsView.swift in Sources */,
 				74EA2062683B8D685EA0037A /* ArtworkMeshBackdrop.swift in Sources */,
 				99A5EAC911452A8AD8BA3895 /* BitChordShapes.swift in Sources */,

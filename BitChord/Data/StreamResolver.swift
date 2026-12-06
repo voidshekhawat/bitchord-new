@@ -29,18 +29,6 @@ actor StreamResolver {
 
     private let profiles: [PlayerProfile] = [
         PlayerProfile(
-            name: "IOS_HLS",
-            clientName: "IOS",
-            clientVersion: "21.29.1",
-            clientId: "5",
-            userAgent: "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
-            osName: "iOS",
-            osVersion: "18.5.0.22F76",
-            deviceModel: "iPhone16,2",
-            isEmbedded: false,
-            preferHls: true
-        ),
-        PlayerProfile(
             name: "ANDROID_VR",
             clientName: "ANDROID_VR",
             clientVersion: "1.65.10",
@@ -87,6 +75,18 @@ actor StreamResolver {
             deviceModel: nil,
             isEmbedded: true,
             preferHls: false
+        ),
+        PlayerProfile(
+            name: "IOS_HLS",
+            clientName: "IOS",
+            clientVersion: "21.29.1",
+            clientId: "5",
+            userAgent: "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
+            osName: "iOS",
+            osVersion: "18.5.0.22F76",
+            deviceModel: "iPhone16,2",
+            isEmbedded: false,
+            preferHls: true
         )
     ]
 
@@ -282,7 +282,7 @@ actor StreamResolver {
         // Probe past the 1 MiB CDN auth boundary when clen allows, matching StreamResolver.kt
         let comps = URLComponents(url: stream.url, resolvingAgainstBaseURL: false)
         let clen = comps?.queryItems?.first(where: { $0.name == "clen" })?.value.flatMap(Int64.init)
-        let boundary: Int64 = 1_048_576
+        let boundary: Int64 = 1_572_864
         let start: Int64 = (clen ?? 0) > (boundary + 16_384) ? boundary : 0
         let end = start + 16_383
 

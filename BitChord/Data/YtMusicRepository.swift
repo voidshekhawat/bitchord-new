@@ -5,6 +5,7 @@ final class YtMusicRepository: ObservableObject {
     static let shared = YtMusicRepository()
 
     @Published var likedVideoIds: Set<String> = []
+    @Published var isSignedIn: Bool = false
     @Published var account: Account?
     @Published var channels: [AccountChannel] = []
 
@@ -73,7 +74,9 @@ final class YtMusicRepository: ObservableObject {
     }
 
     func refreshAccount() async {
-        guard await InnertubeClient.shared.isSignedIn else {
+        let signedIn = await InnertubeClient.shared.isSignedIn
+        isSignedIn = signedIn
+        guard signedIn else {
             account = nil
             channels = []
             return

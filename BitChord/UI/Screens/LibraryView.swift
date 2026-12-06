@@ -4,14 +4,74 @@ struct LibraryView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var repo: YtMusicRepository
     @EnvironmentObject private var downloads: DownloadManager
+    @StateObject private var spotifyImports = SpotifyImportStore.shared
 
     @Binding var showSignIn: Bool
+    @State private var showSpotifyImport = false
     @State private var libraryPage: LibraryPage?
     @State private var isLoading = false
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
+                Button {
+                    showSpotifyImport = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "square.and.arrow.down.on.square.fill")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Import Spotify")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                            Text("From a playlist link")
+                                .font(.system(size: 13))
+                                .foregroundStyle(BitChordColors.secondaryText)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    .padding(14)
+                    .background(BitChordColors.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+
+                if !spotifyImports.playlists.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Imported from Spotify")
+                            .font(.system(size: 20, weight: .bold))
+                            .padding(.horizontal, 16)
+                        ForEach(spotifyImports.playlists) { imported in
+                            NavigationLink {
+                                ImportedPlaylistDetailView(playlist: imported)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ArtworkImage(urlString: imported.songs.first?.artworkAt(ArtSize.row), cornerRadius: 8, size: 52)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(imported.title)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                        Text("\(imported.songs.count) songs")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(BitChordColors.secondaryText)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.45))
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
                 if !downloads.downloadedSongs.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Downloaded")
@@ -28,7 +88,7 @@ struct LibraryView: View {
                     }
                 }
 
-                if repo.account == nil {
+                if !repo.isSignedIn {
                     VStack(spacing: 14) {
                         Image(systemName: "person.crop.circle.badge.plus")
                             .font(.system(size: 44))
@@ -95,9 +155,19 @@ struct LibraryView: View {
         }
         .background(BitChordColors.surface.ignoresSafeArea())
         .navigationTitle("Library")
+        .sheet(isPresented: $showSpotifyImport) {
+            SpotifyImportSheet()
+        }
         .refreshable { await loadLibrary() }
+        .onChange(of: repo.isSignedIn) { _, signedIn in
+            if signedIn {
+                Task { await loadLibrary() }
+            } else {
+                libraryPage = nil
+            }
+        }
         .task {
-            if repo.account != nil && libraryPage == nil {
+            if repo.isSignedIn && libraryPage == nil {
                 await loadLibrary()
             }
         }
@@ -107,5 +177,29 @@ struct LibraryView: View {
         isLoading = true
         libraryPage = try? await repo.fetchLibrary()
         isLoading = false
+    }
+}
+
+private struct ImportedPlaylistDetailView: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var downloads: DownloadManager
+    let playlist: ImportedPlaylist
+
+    var body: some View {
+        List(playlist.songs) { song in
+            SongRowView(
+                song: song,
+                isPlaying: player.currentSong?.videoId == song.videoId,
+                onTap: { player.playSong(song, in: playlist.songs, sourceTitle: playlist.title) },
+                onPlayNext: { player.playNext(song) },
+                onAddToQueue: { player.addToQueue(song) },
+                onDownload: { Task { await downloads.download(song) } }
+            )
+            .listRowBackground(Color.clear)
+        }
+        .listStyle(.plain)
+        .background(BitChordColors.surface.ignoresSafeArea())
+        .navigationTitle(playlist.title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

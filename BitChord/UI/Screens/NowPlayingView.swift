@@ -121,17 +121,23 @@ struct NowPlayingView: View {
     private var scrubberSection: some View {
         let total = max(1.0, Double(player.durationMs))
         let current = isDraggingScrubber ? dragProgress * total : Double(player.currentTimeMs)
+        let clampedProgress = min(1.0, max(0.0, current / total))
         return VStack(spacing: 6) {
             Slider(
                 value: Binding(
-                    get: { current / total },
+                    get: { clampedProgress },
                     set: { newVal in
-                        isDraggingScrubber = true
-                        dragProgress = newVal
+                        if isDraggingScrubber {
+                            dragProgress = min(1.0, max(0.0, newVal))
+                        }
                     }
                 ),
+                in: 0...1,
                 onEditingChanged: { editing in
-                    if !editing {
+                    if editing {
+                        dragProgress = clampedProgress
+                        isDraggingScrubber = true
+                    } else {
                         player.seek(toMs: Int64(dragProgress * total))
                         isDraggingScrubber = false
                     }
