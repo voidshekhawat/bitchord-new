@@ -14,6 +14,7 @@ actor YouTubePlayerJS {
         let sigHelperCode: String?
         let nFnName: String?
         let nCode: String?
+        let status: String
     }
 
     private var cached: PlayerScript?
@@ -25,6 +26,10 @@ actor YouTubePlayerJS {
 
     func signatureTimestamp(videoId: String? = nil) async -> Int? {
         await ensurePlayerScript(videoId: videoId)?.sts
+    }
+
+    func lastStatus() -> String {
+        cached?.status ?? "unloaded"
     }
 
     func deobfuscateUrl(rawUrl: String?, signatureCipher: String?, videoId: String? = nil) async -> URL? {
@@ -92,15 +97,22 @@ actor YouTubePlayerJS {
             }
         }
 
-        guard let finalJsUrlStr = jsUrlStr, let jsUrl = URL(string: finalJsUrlStr) else { return nil }
+        guard let finalJsUrlStr = jsUrlStr, let jsUrl = URL(string: finalJsUrlStr) else {
+            cached = PlayerScript(playerUrl: "", sts: 20073, sigFnName: nil, sigHelperCode: nil, nFnName: nil, nCode: nil, status: "no-jsUrl")
+            return cached
+        }
         var jsReq = URLRequest(url: jsUrl)
         jsReq.assumesHTTP3Capable = false
         guard let (jsData, _) = try? await session.data(for: jsReq),
-              let js = String(data: jsData, encoding: .utf8) else { return nil }
+              let js = String(data: jsData, encoding: .utf8) else {
+            cached = PlayerScript(playerUrl: finalJsUrlStr, sts: 20073, sigFnName: nil, sigHelperCode: nil, nFnName: nil, nCode: nil, status: "js-download-failed")
+            return cached
+        }
 
         let sts = stsFromPage ?? Int(firstMatch(#"signatureTimestamp:(\d+)"#, in: js) ?? "") ?? 20073
-        let (sigName, sigCode) = extractSigSolver(from: js)
+        let (sigName, sigCode, sigErr) = extractSigSolver(from: js)
         let (nName, nCode) = extractNSolver(from: js)
+        let status = sigName != nil ? "sig-ok" : sigErr
 
         let built = PlayerScript(
             playerUrl: finalJsUrlStr,
@@ -108,7 +120,8 @@ actor YouTubePlayerJS {
             sigFnName: sigName,
             sigHelperCode: sigCode,
             nFnName: nName,
-            nCode: nCode
+            nCode: nCode,
+            status: status
         )
         self.cached = built
         return built
@@ -135,10 +148,10 @@ actor YouTubePlayerJS {
         return nil
     }
 
-    private func extractSigSolver(from js: String) -> (String?, String?) {
+    private func extractSigSolver(from js: String) -> (String?, String?, String) {
         let patterns = [
-            #"([a-zA-Z0-9_$]+)=function\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\(""\);([a-zA-Z0-9_$]+)(?:\.[a-zA-Z0-9_$]+|\[["'][a-zA-Z0-9_$]+["']\])\(\2,\d+\);"#,
-            #"function\s+([a-zA-Z0-9_$]+)\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\(""\);([a-zA-Z0-9_$]+)(?:\.[a-zA-Z0-9_$]+|\[["'][a-zA-Z0-9_$]+["']\])\(\2,\d+\);"#
+            #"([a-zA-Z0-9_$]+)=function\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\([^)]*\);([a-zA-Z0-9_$]+)(?:\.[a-zA-Z0-9_$]+|\[[^\]]+\])\(\2,\d+\);"#,
+            #"function\s+([a-zA-Z0-9_$]+)\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\([^)]*\);([a-zA-Z0-9_$]+)(?:\.[a-zA-Z0-9_$]+|\[[^\]]+\])\(\2,\d+\);"#
         ]
         for sigPattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: sigPattern),
@@ -147,15 +160,29 @@ actor YouTubePlayerJS {
             let fnName = ns.substring(with: match.range(at: 1))
             let helperName = ns.substring(with: match.range(at: 3))
 
-            guard let fnBody = extractBalancedBraces(in: js, startingAt: match.range.location),
-                  let helperRange = js.range(of: "var \(helperName)={"),
-                  let helperObj = extractBalancedBraces(in: js, startingAt: js.distance(from: js.startIndex, to: helperRange.lowerBound)) else {
-                continue
+            guard let fnBody = extractBalancedBraces(in: js, startingAt: match.range.location) else {
+                return (nil, nil, "no-fn-braces")
             }
-            let prefix = fnBody.hasPrefix("function") ? "" : "var "
-            return (fnName, "\(helperObj);\n\(prefix)\(fnBody);")
+
+            let escapedHelper = NSRegularExpression.escapedPattern(for: helperName)
+            let hPat = "(?:var\\s+|[,;\\n])\(escapedHelper)=\\{"
+            guard let hRegex = try? NSRegularExpression(pattern: hPat),
+                  let hMatch = hRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else {
+                return (nil, nil, "no-helper(\(helperName))")
+            }
+            var hStart = hMatch.range.location
+            let lead = ns.substring(with: NSRange(location: hStart, length: 1))
+            if lead == "," || lead == ";" || lead == "\n" { hStart += 1 }
+
+            guard let helperObj = extractBalancedBraces(in: js, startingAt: hStart) else {
+                return (nil, nil, "no-helper-braces")
+            }
+
+            let hPrefix = helperObj.hasPrefix("var ") ? "" : "var "
+            let fPrefix = fnBody.hasPrefix("function") || fnBody.hasPrefix("var ") ? "" : "var "
+            return (fnName, "\(hPrefix)\(helperObj);\n\(fPrefix)\(fnBody);", "ok")
         }
-        return (nil, nil)
+        return (nil, nil, "no-sig-pattern")
     }
 
     private func extractNSolver(from js: String) -> (String?, String?) {
@@ -168,17 +195,22 @@ actor YouTubePlayerJS {
         var targetName = ns.substring(with: match.range(at: 1))
         if match.range(at: 2).location != NSNotFound,
            let idx = Int(ns.substring(with: match.range(at: 2))) {
-            let arrPat = "var \(NSRegularExpression.escapedPattern(for: targetName))=\\[([^\\]]+)\\]"
+            let arrPat = "(?:var\\s+|[,;\\n])\(NSRegularExpression.escapedPattern(for: targetName))=\\[([^\\]]+)\\]"
             if let arrStr = firstMatch(arrPat, in: js) {
                 let items = arrStr.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
                 if idx < items.count { targetName = items[idx] }
             }
         }
         let escaped = NSRegularExpression.escapedPattern(for: targetName)
-        let fnHeadPat = "(?:var\\s+)?\(escaped)=function\\([a-zA-Z0-9_$]+\\)\\{"
+        let fnHeadPat = "(?:var\\s+|[,;\\n])?\(escaped)=function\\([a-zA-Z0-9_$]+\\)\\{"
         guard let hRegex = try? NSRegularExpression(pattern: fnHeadPat),
-              let hMatch = hRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)),
-              let fnBody = extractBalancedBraces(in: js, startingAt: hMatch.range.location) else {
+              let hMatch = hRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else {
+            return (nil, nil)
+        }
+        var fStart = hMatch.range.location
+        let lead = (js as NSString).substring(with: NSRange(location: fStart, length: 1))
+        if lead == "," || lead == ";" || lead == "\n" { fStart += 1 }
+        guard let fnBody = extractBalancedBraces(in: js, startingAt: fStart) else {
             return (nil, nil)
         }
         let prefix = fnBody.hasPrefix("var ") || fnBody.hasPrefix("function") ? "" : "var "
@@ -189,9 +221,7 @@ actor YouTubePlayerJS {
         let ns = text as NSString
         let len = ns.length
         var i = utf16Offset
-        while i < len && ns.character(at: i) != 123 /* '{' */ {
-            i += 1
-        }
+        while i < len && ns.character(at: i) != 123 { i += 1 }
         guard i < len else { return nil }
         var depth = 0
         var inSingle = false
@@ -199,17 +229,13 @@ actor YouTubePlayerJS {
         var escaped = false
         while i < len {
             let ch = ns.character(at: i)
-            if escaped {
-                escaped = false
-            } else if ch == 92 /* '\\' */ {
-                escaped = true
-            } else if ch == 39 /* '\'' */ && !inDouble {
-                inSingle.toggle()
-            } else if ch == 34 /* '"' */ && !inSingle {
-                inDouble.toggle()
-            } else if !inSingle && !inDouble {
-                if ch == 123 /* '{' */ { depth += 1 }
-                else if ch == 125 /* '}' */ {
+            if escaped { escaped = false }
+            else if ch == 92 { escaped = true }
+            else if ch == 39 && !inDouble { inSingle.toggle() }
+            else if ch == 34 && !inSingle { inDouble.toggle() }
+            else if !inSingle && !inDouble {
+                if ch == 123 { depth += 1 }
+                else if ch == 125 {
                     depth -= 1
                     if depth == 0 {
                         return ns.substring(with: NSRange(location: utf16Offset, length: i - utf16Offset + 1))

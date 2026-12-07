@@ -332,7 +332,8 @@ actor StreamResolver {
             ), "OK")
         }
 
-        return (nil, "cipher-decode-failed (\(playStatus))")
+        let jsStat = await YouTubePlayerJS.shared.lastStatus()
+        return (nil, "cipher-decode-failed (\(playStatus), js=\(jsStat))")
     }
 
     private func probeStream(_ stream: ResolvedStream, deepBoundary: Bool) async -> Bool {
