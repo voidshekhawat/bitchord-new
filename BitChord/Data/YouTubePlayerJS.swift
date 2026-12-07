@@ -1,8 +1,9 @@
 import Foundation
 import JavaScriptCore
 
-/// Fetches YouTube's live player `base.js` (via `/embed/` or `/iframe_api`) and solves
-/// `signatureCipher` (`s`) and `n`-throttling parameters in Apple's `JavaScriptCore` (`JSContext`).
+/// Fetches YouTube's live player `base.js` and solves `signatureCipher` (`s`) and
+/// `n`-throttling parameters in Apple's `JavaScriptCore` (`JSContext`) using balanced-brace
+/// function extraction.
 actor YouTubePlayerJS {
     static let shared = YouTubePlayerJS()
 
@@ -65,7 +66,6 @@ actor YouTubePlayerJS {
         var jsUrlStr: String?
         var stsFromPage: Int?
 
-        // 1. Prefer fetching /embed/<videoId> to get exact jsUrl and STS
         if let videoId, let embedUrl = URL(string: "https://www.youtube.com/embed/\(videoId)") {
             var req = URLRequest(url: embedUrl)
             req.assumesHTTP3Capable = false
@@ -82,7 +82,6 @@ actor YouTubePlayerJS {
             }
         }
 
-        // 2. Fallback to /iframe_api
         if jsUrlStr == nil, let iframeUrl = URL(string: "https://www.youtube.com/iframe_api") {
             var req = URLRequest(url: iframeUrl)
             req.assumesHTTP3Capable = false
@@ -120,7 +119,8 @@ actor YouTubePlayerJS {
               let ctx = JSContext() else { return nil }
         ctx.evaluateScript(code)
         guard let fn = ctx.objectForKeyedSubscript(fnName), !fn.isUndefined else { return nil }
-        return fn.call(withArguments: [s])?.toString()
+        let out = fn.call(withArguments: [s])?.toString()
+        return (out?.isEmpty == false && out != "undefined") ? out : nil
     }
 
     private func solveN(_ n: String, using script: PlayerScript) -> String? {
@@ -137,24 +137,23 @@ actor YouTubePlayerJS {
 
     private func extractSigSolver(from js: String) -> (String?, String?) {
         let patterns = [
-            #"([a-zA-Z0-9_$]+)=function\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\(""\);([a-zA-Z0-9_$]+)\.[a-zA-Z0-9_$]+\(\2,\d+\);.*?return \2\.join\(""\)\};"#,
-            #"function\s+([a-zA-Z0-9_$]+)\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\(""\);([a-zA-Z0-9_$]+)\.[a-zA-Z0-9_$]+\(\2,\d+\);.*?return \2\.join\(""\)\}"#
+            #"([a-zA-Z0-9_$]+)=function\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\(""\);([a-zA-Z0-9_$]+)(?:\.[a-zA-Z0-9_$]+|\[["'][a-zA-Z0-9_$]+["']\])\(\2,\d+\);"#,
+            #"function\s+([a-zA-Z0-9_$]+)\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\(""\);([a-zA-Z0-9_$]+)(?:\.[a-zA-Z0-9_$]+|\[["'][a-zA-Z0-9_$]+["']\])\(\2,\d+\);"#
         ]
         for sigPattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: sigPattern),
                   let match = regex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else { continue }
             let ns = js as NSString
-            let fnDef = ns.substring(with: match.range)
             let fnName = ns.substring(with: match.range(at: 1))
             let helperName = ns.substring(with: match.range(at: 3))
-            let escapedHelper = NSRegularExpression.escapedPattern(for: helperName)
-            let helperPattern = "var \(escapedHelper)=\\{[\\s\\S]*?\\};"
-            if let hRegex = try? NSRegularExpression(pattern: helperPattern),
-               let hMatch = hRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) {
-                let helperDef = ns.substring(with: hMatch.range)
-                let prefix = fnDef.hasPrefix("function") ? "" : "var "
-                return (fnName, "\(helperDef)\n\(prefix)\(fnDef)")
+
+            guard let fnBody = extractBalancedBraces(in: js, startingAt: match.range.location),
+                  let helperRange = js.range(of: "var \(helperName)={"),
+                  let helperObj = extractBalancedBraces(in: js, startingAt: js.distance(from: js.startIndex, to: helperRange.lowerBound)) else {
+                continue
             }
+            let prefix = fnBody.hasPrefix("function") ? "" : "var "
+            return (fnName, "\(helperObj);\n\(prefix)\(fnBody);")
         }
         return (nil, nil)
     }
@@ -176,13 +175,50 @@ actor YouTubePlayerJS {
             }
         }
         let escaped = NSRegularExpression.escapedPattern(for: targetName)
-        let fnPat = "\(escaped)=function\\(([a-zA-Z0-9_$]+)\\)\\{var [a-zA-Z0-9_$]+=\\1\\.split\\(\"\"\\)[\\s\\S]*?return [a-zA-Z0-9_$]+\\.join\\(\"\"\\)\\}"
-        guard let fRegex = try? NSRegularExpression(pattern: fnPat),
-              let fMatch = fRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else {
+        let fnHeadPat = "(?:var\\s+)?\(escaped)=function\\([a-zA-Z0-9_$]+\\)\\{"
+        guard let hRegex = try? NSRegularExpression(pattern: fnHeadPat),
+              let hMatch = hRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)),
+              let fnBody = extractBalancedBraces(in: js, startingAt: hMatch.range.location) else {
             return (nil, nil)
         }
-        let fnCode = ns.substring(with: fMatch.range)
-        return (targetName, "var \(fnCode)")
+        let prefix = fnBody.hasPrefix("var ") || fnBody.hasPrefix("function") ? "" : "var "
+        return (targetName, "\(prefix)\(fnBody);")
+    }
+
+    private func extractBalancedBraces(in text: String, startingAt utf16Offset: Int) -> String? {
+        let ns = text as NSString
+        let len = ns.length
+        var i = utf16Offset
+        while i < len && ns.character(at: i) != 123 /* '{' */ {
+            i += 1
+        }
+        guard i < len else { return nil }
+        var depth = 0
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        while i < len {
+            let ch = ns.character(at: i)
+            if escaped {
+                escaped = false
+            } else if ch == 92 /* '\\' */ {
+                escaped = true
+            } else if ch == 39 /* '\'' */ && !inDouble {
+                inSingle.toggle()
+            } else if ch == 34 /* '"' */ && !inSingle {
+                inDouble.toggle()
+            } else if !inSingle && !inDouble {
+                if ch == 123 /* '{' */ { depth += 1 }
+                else if ch == 125 /* '}' */ {
+                    depth -= 1
+                    if depth == 0 {
+                        return ns.substring(with: NSRange(location: utf16Offset, length: i - utf16Offset + 1))
+                    }
+                }
+            }
+            i += 1
+        }
+        return nil
     }
 
     private func firstMatch(_ pattern: String, in text: String) -> String? {

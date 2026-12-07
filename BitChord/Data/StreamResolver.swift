@@ -32,11 +32,25 @@ actor StreamResolver {
 
     private let profiles: [PlayerProfile] = [
         PlayerProfile(
-            name: "TVHTML5",
-            clientName: "TVHTML5",
-            clientVersion: "7.20250101.10.00",
-            clientId: "7",
-            userAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientVersion: "2.0",
+            clientId: "85",
+            userAgent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/76.0.3809.109 TV Safari/537.36",
+            osName: nil,
+            osVersion: nil,
+            deviceModel: nil,
+            isEmbedded: true,
+            preferHls: false,
+            isWeb: true,
+            needsSignatureTimestamp: true
+        ),
+        PlayerProfile(
+            name: "MWEB",
+            clientName: "MWEB",
+            clientVersion: "2.20250101.01.00",
+            clientId: "2",
+            userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
             osName: nil,
             osVersion: nil,
             deviceModel: nil,
@@ -46,15 +60,15 @@ actor StreamResolver {
             needsSignatureTimestamp: true
         ),
         PlayerProfile(
-            name: "WEB_EMBEDDED_PLAYER",
-            clientName: "WEB_EMBEDDED_PLAYER",
-            clientVersion: "1.20250101.00.00",
-            clientId: "56",
+            name: "WEB",
+            clientName: "WEB",
+            clientVersion: "2.20250101.01.00",
+            clientId: "1",
             userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
             osName: nil,
             osVersion: nil,
             deviceModel: nil,
-            isEmbedded: true,
+            isEmbedded: false,
             preferHls: false,
             isWeb: true,
             needsSignatureTimestamp: true
