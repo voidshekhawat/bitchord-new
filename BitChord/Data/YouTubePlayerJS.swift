@@ -1,16 +1,14 @@
 import Foundation
 import JavaScriptCore
 
-/// Fetches YouTube's player `base.js` and solves `signatureCipher` (`s`) and `n`-throttling
-/// parameters using Apple's built-in `JavaScriptCore` (`JSContext`) — the iOS counterpart
-/// to NewPipe/Rhino on Android, allowing `TVHTML5` and `WEB` streams to play past the 1 MiB cutoff.
+/// Fetches YouTube's live player `base.js` (via `/embed/` or `/iframe_api`) and solves
+/// `signatureCipher` (`s`) and `n`-throttling parameters in Apple's `JavaScriptCore` (`JSContext`).
 actor YouTubePlayerJS {
     static let shared = YouTubePlayerJS()
 
     private struct PlayerScript {
         let playerUrl: String
         let sts: Int
-        let js: String
         let sigFnName: String?
         let sigHelperCode: String?
         let nFnName: String?
@@ -24,12 +22,12 @@ actor YouTubePlayerJS {
         return URLSession(configuration: cfg)
     }()
 
-    func signatureTimestamp() async -> Int? {
-        await ensurePlayerScript()?.sts
+    func signatureTimestamp(videoId: String? = nil) async -> Int? {
+        await ensurePlayerScript(videoId: videoId)?.sts
     }
 
-    func deobfuscateUrl(rawUrl: String?, signatureCipher: String?) async -> URL? {
-        let script = await ensurePlayerScript()
+    func deobfuscateUrl(rawUrl: String?, signatureCipher: String?, videoId: String? = nil) async -> URL? {
+        let script = await ensurePlayerScript(videoId: videoId)
 
         let workingUrlString: String
         if let rawUrl, !rawUrl.isEmpty {
@@ -46,7 +44,6 @@ actor YouTubePlayerJS {
             return nil
         }
 
-        // Solve `n` throttling parameter if present
         guard var comps = URLComponents(string: workingUrlString) else {
             return URL(string: workingUrlString)
         }
@@ -62,34 +59,53 @@ actor YouTubePlayerJS {
         return comps.url ?? URL(string: workingUrlString)
     }
 
-    private func ensurePlayerScript() async -> PlayerScript? {
+    private func ensurePlayerScript(videoId: String?) async -> PlayerScript? {
         if let cached { return cached }
-        guard let iframeUrl = URL(string: "https://www.youtube.com/iframe_api") else { return nil }
-        var req = URLRequest(url: iframeUrl)
-        req.assumesHTTP3Capable = false
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
 
-        guard let (apiData, _) = try? await session.data(for: req),
-              let apiStr = String(data: apiData, encoding: .utf8),
-              let playerId = firstMatch(#"player\\?/([a-zA-Z0-9_-]{6,12})\\?/"#, in: apiStr) else {
-            return nil
+        var jsUrlStr: String?
+        var stsFromPage: Int?
+
+        // 1. Prefer fetching /embed/<videoId> to get exact jsUrl and STS
+        if let videoId, let embedUrl = URL(string: "https://www.youtube.com/embed/\(videoId)") {
+            var req = URLRequest(url: embedUrl)
+            req.assumesHTTP3Capable = false
+            req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
+            if let (data, _) = try? await session.data(for: req),
+               let html = String(data: data, encoding: .utf8) {
+                if let path = firstMatch(#""jsUrl"\s*:\s*"([^"]+base\.js)""#, in: html) {
+                    let clean = path.replacingOccurrences(of: "\\/", with: "/")
+                    jsUrlStr = clean.hasPrefix("http") ? clean : "https://www.youtube.com\(clean)"
+                }
+                if let stsStr = firstMatch(#""STS"\s*:\s*(\d+)"#, in: html) {
+                    stsFromPage = Int(stsStr)
+                }
+            }
         }
 
-        let jsUrlStr = "https://www.youtube.com/s/player/\(playerId)/player_ias.vflset/en_US/base.js"
-        guard let jsUrl = URL(string: jsUrlStr) else { return nil }
+        // 2. Fallback to /iframe_api
+        if jsUrlStr == nil, let iframeUrl = URL(string: "https://www.youtube.com/iframe_api") {
+            var req = URLRequest(url: iframeUrl)
+            req.assumesHTTP3Capable = false
+            if let (apiData, _) = try? await session.data(for: req),
+               let apiStr = String(data: apiData, encoding: .utf8),
+               let playerId = firstMatch(#"player\\?/([a-zA-Z0-9_-]{6,12})\\?/"#, in: apiStr) {
+                jsUrlStr = "https://www.youtube.com/s/player/\(playerId)/player_ias.vflset/en_US/base.js"
+            }
+        }
+
+        guard let finalJsUrlStr = jsUrlStr, let jsUrl = URL(string: finalJsUrlStr) else { return nil }
         var jsReq = URLRequest(url: jsUrl)
         jsReq.assumesHTTP3Capable = false
         guard let (jsData, _) = try? await session.data(for: jsReq),
               let js = String(data: jsData, encoding: .utf8) else { return nil }
 
-        let sts = Int(firstMatch(#"signatureTimestamp:(\d+)"#, in: js) ?? "") ?? 20073
+        let sts = stsFromPage ?? Int(firstMatch(#"signatureTimestamp:(\d+)"#, in: js) ?? "") ?? 20073
         let (sigName, sigCode) = extractSigSolver(from: js)
         let (nName, nCode) = extractNSolver(from: js)
 
         let built = PlayerScript(
-            playerUrl: jsUrlStr,
+            playerUrl: finalJsUrlStr,
             sts: sts,
-            js: js,
             sigFnName: sigName,
             sigHelperCode: sigCode,
             nFnName: nName,
@@ -120,24 +136,27 @@ actor YouTubePlayerJS {
     }
 
     private func extractSigSolver(from js: String) -> (String?, String?) {
-        let sigPattern = #"([a-zA-Z0-9_$]+)=function\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\(""\);([a-zA-Z0-9_$]+)\.[a-zA-Z0-9_$]+\(\2,\d+\);.*return \2\.join\(""\)\};"#
-        guard let regex = try? NSRegularExpression(pattern: sigPattern),
-              let match = regex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else {
-            return (nil, nil)
+        let patterns = [
+            #"([a-zA-Z0-9_$]+)=function\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\(""\);([a-zA-Z0-9_$]+)\.[a-zA-Z0-9_$]+\(\2,\d+\);.*?return \2\.join\(""\)\};"#,
+            #"function\s+([a-zA-Z0-9_$]+)\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\(""\);([a-zA-Z0-9_$]+)\.[a-zA-Z0-9_$]+\(\2,\d+\);.*?return \2\.join\(""\)\}"#
+        ]
+        for sigPattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: sigPattern),
+                  let match = regex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else { continue }
+            let ns = js as NSString
+            let fnDef = ns.substring(with: match.range)
+            let fnName = ns.substring(with: match.range(at: 1))
+            let helperName = ns.substring(with: match.range(at: 3))
+            let escapedHelper = NSRegularExpression.escapedPattern(for: helperName)
+            let helperPattern = "var \(escapedHelper)=\\{[\\s\\S]*?\\};"
+            if let hRegex = try? NSRegularExpression(pattern: helperPattern),
+               let hMatch = hRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) {
+                let helperDef = ns.substring(with: hMatch.range)
+                let prefix = fnDef.hasPrefix("function") ? "" : "var "
+                return (fnName, "\(helperDef)\n\(prefix)\(fnDef)")
+            }
         }
-        let ns = js as NSString
-        let fnDef = ns.substring(with: match.range)
-        let fnName = ns.substring(with: match.range(at: 1))
-        let helperName = ns.substring(with: match.range(at: 3))
-
-        let escapedHelper = NSRegularExpression.escapedPattern(for: helperName)
-        let helperPattern = "var \(escapedHelper)=\\{[\\s\\S]*?\\};"
-        guard let hRegex = try? NSRegularExpression(pattern: helperPattern),
-              let hMatch = hRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else {
-            return (nil, nil)
-        }
-        let helperDef = ns.substring(with: hMatch.range)
-        return (fnName, "\(helperDef)\nvar \(fnDef)")
+        return (nil, nil)
     }
 
     private func extractNSolver(from js: String) -> (String?, String?) {

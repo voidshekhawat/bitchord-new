@@ -9,6 +9,7 @@ struct ResolvedStream: Sendable {
     let loudnessDb: Double?
     let clientName: String
     let isLossless: Bool
+    var diagnostics: String = ""
 }
 
 actor StreamResolver {
@@ -153,9 +154,10 @@ actor StreamResolver {
             }
         }
 
-        if let openingFallback {
-            cache[videoId] = (openingFallback, Date().addingTimeInterval(600))
-            return openingFallback
+        if var fb = openingFallback {
+            fb = ResolvedStream(videoId: fb.videoId, url: fb.url, headers: fb.headers, kbps: fb.kbps, mimeType: fb.mimeType, loudnessDb: fb.loudnessDb, clientName: fb.clientName, isLossless: fb.isLossless, diagnostics: diagnostics.joined(separator: "; "))
+            cache[videoId] = (fb, Date().addingTimeInterval(600))
+            return fb
         }
 
         throw NSError(domain: "StreamResolver", code: -1, userInfo: [
@@ -220,7 +222,7 @@ actor StreamResolver {
         ]
         if profile.isWeb {
             var contentPlayback: [String: Any] = ["html5Preference": "HTML5_PREF_WANTS"]
-            if profile.needsSignatureTimestamp, let sts = await YouTubePlayerJS.shared.signatureTimestamp() {
+            if profile.needsSignatureTimestamp, let sts = await YouTubePlayerJS.shared.signatureTimestamp(videoId: videoId) {
                 contentPlayback["signatureTimestamp"] = sts
             }
             body["playbackContext"] = ["contentPlaybackContext": contentPlayback]
@@ -282,7 +284,7 @@ actor StreamResolver {
         if let chosen = sorted.first(where: { ((($0["bitrate"] as? Int) ?? 0) / 1000) <= maxKbps }) ?? sorted.last {
             let rawUrl = chosen["url"] as? String
             let cipher = chosen["signatureCipher"] as? String
-            if let mediaUrl = await YouTubePlayerJS.shared.deobfuscateUrl(rawUrl: rawUrl, signatureCipher: cipher) {
+            if let mediaUrl = await YouTubePlayerJS.shared.deobfuscateUrl(rawUrl: rawUrl, signatureCipher: cipher, videoId: videoId) {
                 var mediaHeaders = ["User-Agent": profile.userAgent]
                 if profile.isWeb {
                     mediaHeaders["Origin"] = "https://www.youtube.com"

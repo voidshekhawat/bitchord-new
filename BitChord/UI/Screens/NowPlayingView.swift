@@ -51,7 +51,7 @@ struct NowPlayingView: View {
             Button("OK", role: .cancel) {}
         } message: {
             if let info = player.activeStreamInfo {
-                Text("Client: \(info.clientName)\nCodec: \(info.mimeType)\nBitrate: \(info.kbps) kbps\nLoudness: \(info.loudnessDb.map { String(format: "%.1f dB", $0) } ?? "N/A")")
+                Text("Client: \(info.clientName)\nCodec: \(info.mimeType)\nBitrate: \(info.kbps) kbps\nLoudness: \(info.loudnessDb.map { String(format: "%.1f dB", $0) } ?? "N/A")\nTrace: \(info.diagnostics.isEmpty ? "Primary" : info.diagnostics)")
             } else {
                 Text("Playing from local offline cache")
             }
