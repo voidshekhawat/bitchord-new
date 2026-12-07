@@ -1,23 +1,42 @@
 import Foundation
-import JavaScriptCore
+import WebKit
+import CryptoKit
 
-/// Fetches YouTube's live player `base.js` and solves `signatureCipher` (`s`) and
-/// `n`-throttling parameters in Apple's `JavaScriptCore` (`JSContext`) using balanced-brace
-/// function extraction.
+/// Solves YouTube `signatureCipher` (`s`) and `n`-throttling parameters using
+/// YouTube's live `base.js` + community `player_configs.json` registries
+/// (ZemerTeam/zemer-cipher & MetrolistGroup/faraday) inside a sandboxed `WKWebView`.
 actor YouTubePlayerJS {
     static let shared = YouTubePlayerJS()
 
+    private struct PlayerConfigEntry: Codable {
+        let sig: String
+        let nClass: String
+        let sts: Int
+        let aliases: [String]?
+    }
+
+    private struct PlayerConfigFile: Codable {
+        let schemaVersion: Int?
+        let players: [String: PlayerConfigEntry]
+    }
+
     private struct PlayerScript {
         let playerUrl: String
+        let playerHash: String
         let sts: Int
-        let sigFnName: String?
-        let sigHelperCode: String?
-        let nFnName: String?
-        let nCode: String?
+        let isReady: Bool
         let status: String
     }
 
+    private static let configUrls = [
+        "https://raw.githubusercontent.com/ZemerTeam/zemer-cipher/master/library/src/main/assets/player_configs.json",
+        "https://raw.githubusercontent.com/MetrolistGroup/faraday/master/registry/player_configs.json"
+    ]
+    private static let configCacheKey = "bitchord.player_configs.json"
+    private static let configCacheTimeKey = "bitchord.player_configs.ts"
+
     private var cached: PlayerScript?
+    private var cachedConfigs: [String: PlayerConfigEntry]?
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 15
@@ -42,7 +61,7 @@ actor YouTubePlayerJS {
             let params = parseQueryString(signatureCipher)
             guard let baseUrl = params["url"], let s = params["s"] else { return nil }
             let sp = params["sp"] ?? "signature"
-            guard let script, let sig = solveSignature(s, using: script) else { return nil }
+            guard let script, script.isReady, let sig = await solveSignature(s) else { return nil }
             let sep = baseUrl.contains("?") ? "&" : "?"
             let encodedSig = sig.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sig
             workingUrlString = "\(baseUrl)\(sep)\(sp)=\(encodedSig)"
@@ -54,10 +73,11 @@ actor YouTubePlayerJS {
             return URL(string: workingUrlString)
         }
         if let script,
+           script.isReady,
            let items = comps.queryItems,
            let nIdx = items.firstIndex(where: { $0.name == "n" }),
            let nVal = items[nIdx].value,
-           let solvedN = solveN(nVal, using: script) {
+           let solvedN = await solveN(nVal) {
             var updated = items
             updated[nIdx] = URLQueryItem(name: "n", value: solvedN)
             comps.queryItems = updated
@@ -66,7 +86,7 @@ actor YouTubePlayerJS {
     }
 
     private func ensurePlayerScript(videoId: String?) async -> PlayerScript? {
-        if let cached { return cached }
+        if let cached, cached.isReady { return cached }
 
         var jsUrlStr: String?
         var stsFromPage: Int?
@@ -98,151 +118,156 @@ actor YouTubePlayerJS {
         }
 
         guard let finalJsUrlStr = jsUrlStr, let jsUrl = URL(string: finalJsUrlStr) else {
-            cached = PlayerScript(playerUrl: "", sts: 20073, sigFnName: nil, sigHelperCode: nil, nFnName: nil, nCode: nil, status: "no-jsUrl")
+            cached = PlayerScript(playerUrl: "", playerHash: "", sts: 20073, isReady: false, status: "no-jsUrl")
             return cached
         }
+
+        let playerHash = firstMatch(#"/s/player/([a-zA-Z0-9_-]{6,16})/"#, in: finalJsUrlStr) ?? "unknown"
+
         var jsReq = URLRequest(url: jsUrl)
         jsReq.assumesHTTP3Capable = false
         guard let (jsData, _) = try? await session.data(for: jsReq),
               let js = String(data: jsData, encoding: .utf8) else {
-            cached = PlayerScript(playerUrl: finalJsUrlStr, sts: 20073, sigFnName: nil, sigHelperCode: nil, nFnName: nil, nCode: nil, status: "js-download-failed")
+            cached = PlayerScript(playerUrl: finalJsUrlStr, playerHash: playerHash, sts: 20073, isReady: false, status: "js-download-failed")
             return cached
         }
 
-        let sts = stsFromPage ?? Int(firstMatch(#"signatureTimestamp:(\d+)"#, in: js) ?? "") ?? 20073
-        let (sigName, sigCode, sigErr) = extractSigSolver(from: js)
-        let (nName, nCode) = extractNSolver(from: js)
-        let status = sigName != nil ? "sig-ok" : sigErr
+        let md5Digest = Insecure.MD5.hash(data: jsData.prefix(10_000))
+        let md5Prefix = md5Digest.prefix(4).map { String(format: "%02x", $0) }.joined()
+        let stsFallback = stsFromPage ?? Int(firstMatch(#"signatureTimestamp:(\d+)"#, in: js) ?? "") ?? 20073
 
+        var entry = await lookupConfig(playerHash: playerHash, aliasHash: md5Prefix, forceRefresh: false)
+        if entry == nil {
+            entry = await lookupConfig(playerHash: playerHash, aliasHash: md5Prefix, forceRefresh: true)
+        }
+
+        guard let config = entry else {
+            cached = PlayerScript(playerUrl: finalJsUrlStr, playerHash: playerHash, sts: stsFallback, isReady: false, status: "no-config(\(playerHash))")
+            return cached
+        }
+
+        guard isValidSigExpr(config.sig), isValidIdentifier(config.nClass) else {
+            cached = PlayerScript(playerUrl: finalJsUrlStr, playerHash: playerHash, sts: config.sts, isReady: false, status: "bad-config(\(playerHash))")
+            return cached
+        }
+
+        guard let injected = injectBridge(into: js, sigExpr: config.sig, nClass: config.nClass) else {
+            cached = PlayerScript(playerUrl: finalJsUrlStr, playerHash: playerHash, sts: config.sts, isReady: false, status: "no-iife-end(\(playerHash))")
+            return cached
+        }
+
+        let ok = await CipherWebRunner.shared.load(script: injected)
         let built = PlayerScript(
             playerUrl: finalJsUrlStr,
-            sts: sts,
-            sigFnName: sigName,
-            sigHelperCode: sigCode,
-            nFnName: nName,
-            nCode: nCode,
-            status: status
+            playerHash: playerHash,
+            sts: config.sts,
+            isReady: ok,
+            status: ok ? "ok(\(playerHash))" : "webview-eval-err(\(playerHash))"
         )
         self.cached = built
         return built
     }
 
-    private func solveSignature(_ s: String, using script: PlayerScript) -> String? {
-        guard let fnName = script.sigFnName, let code = script.sigHelperCode,
-              let ctx = JSContext() else { return nil }
-        ctx.evaluateScript(code)
-        guard let fn = ctx.objectForKeyedSubscript(fnName), !fn.isUndefined else { return nil }
-        let out = fn.call(withArguments: [s])?.toString()
-        return (out?.isEmpty == false && out != "undefined") ? out : nil
-    }
-
-    private func solveN(_ n: String, using script: PlayerScript) -> String? {
-        guard let fnName = script.nFnName, let code = script.nCode,
-              let ctx = JSContext() else { return nil }
-        ctx.evaluateScript(code)
-        guard let fn = ctx.objectForKeyedSubscript(fnName), !fn.isUndefined else { return nil }
-        let out = fn.call(withArguments: [n])?.toString()
-        if let out, !out.isEmpty, out != "undefined", !out.hasPrefix("enhanced_except") {
-            return out
+    private func lookupConfig(playerHash: String, aliasHash: String, forceRefresh: Bool) async -> PlayerConfigEntry? {
+        let players = await loadPlayerConfigs(forceRefresh: forceRefresh)
+        if let direct = players[playerHash] ?? players[aliasHash] {
+            return direct
+        }
+        for (_, entry) in players {
+            if let aliases = entry.aliases, (aliases.contains(playerHash) || aliases.contains(aliasHash)) {
+                return entry
+            }
         }
         return nil
     }
 
-    private func extractSigSolver(from js: String) -> (String?, String?, String) {
-        let patterns = [
-            #"([a-zA-Z0-9_$]+)=function\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\([^)]*\);([a-zA-Z0-9_$]+)(?:\.[a-zA-Z0-9_$]+|\[[^\]]+\])\(\2,\d+\);"#,
-            #"function\s+([a-zA-Z0-9_$]+)\(([a-zA-Z0-9_$]+)\)\{\2=\2\.split\([^)]*\);([a-zA-Z0-9_$]+)(?:\.[a-zA-Z0-9_$]+|\[[^\]]+\])\(\2,\d+\);"#
-        ]
-        for sigPattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: sigPattern),
-                  let match = regex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else { continue }
-            let ns = js as NSString
-            let fnName = ns.substring(with: match.range(at: 1))
-            let helperName = ns.substring(with: match.range(at: 3))
-
-            guard let fnBody = extractBalancedBraces(in: js, startingAt: match.range.location) else {
-                return (nil, nil, "no-fn-braces")
-            }
-
-            let escapedHelper = NSRegularExpression.escapedPattern(for: helperName)
-            let hPat = "(?:var\\s+|[,;\\n])\(escapedHelper)=\\{"
-            guard let hRegex = try? NSRegularExpression(pattern: hPat),
-                  let hMatch = hRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else {
-                return (nil, nil, "no-helper(\(helperName))")
-            }
-            var hStart = hMatch.range.location
-            let lead = ns.substring(with: NSRange(location: hStart, length: 1))
-            if lead == "," || lead == ";" || lead == "\n" { hStart += 1 }
-
-            guard let helperObj = extractBalancedBraces(in: js, startingAt: hStart) else {
-                return (nil, nil, "no-helper-braces")
-            }
-
-            let hPrefix = helperObj.hasPrefix("var ") ? "" : "var "
-            let fPrefix = fnBody.hasPrefix("function") || fnBody.hasPrefix("var ") ? "" : "var "
-            return (fnName, "\(hPrefix)\(helperObj);\n\(fPrefix)\(fnBody);", "ok")
+    private func loadPlayerConfigs(forceRefresh: Bool) async -> [String: PlayerConfigEntry] {
+        if !forceRefresh, let cachedConfigs, !cachedConfigs.isEmpty {
+            return cachedConfigs
         }
-        return (nil, nil, "no-sig-pattern")
-    }
 
-    private func extractNSolver(from js: String) -> (String?, String?) {
-        let namePattern = #"\.get\("n"\)\)&&\(b=([a-zA-Z0-9_$]+)(?:\[(\d+)\])?\(b\)"#
-        guard let regex = try? NSRegularExpression(pattern: namePattern),
-              let match = regex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else {
-            return (nil, nil)
+        let defaults = UserDefaults.standard
+        if !forceRefresh,
+           let cachedData = defaults.data(forKey: Self.configCacheKey),
+           let ts = defaults.object(forKey: Self.configCacheTimeKey) as? Double,
+           Date().timeIntervalSince1970 - ts < 6 * 3600,
+           let parsed = try? JSONDecoder().decode(PlayerConfigFile.self, from: cachedData) {
+            cachedConfigs = parsed.players
+            return parsed.players
         }
-        let ns = js as NSString
-        var targetName = ns.substring(with: match.range(at: 1))
-        if match.range(at: 2).location != NSNotFound,
-           let idx = Int(ns.substring(with: match.range(at: 2))) {
-            let arrPat = "(?:var\\s+|[,;\\n])\(NSRegularExpression.escapedPattern(for: targetName))=\\[([^\\]]+)\\]"
-            if let arrStr = firstMatch(arrPat, in: js) {
-                let items = arrStr.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                if idx < items.count { targetName = items[idx] }
-            }
-        }
-        let escaped = NSRegularExpression.escapedPattern(for: targetName)
-        let fnHeadPat = "(?:var\\s+|[,;\\n])?\(escaped)=function\\([a-zA-Z0-9_$]+\\)\\{"
-        guard let hRegex = try? NSRegularExpression(pattern: fnHeadPat),
-              let hMatch = hRegex.firstMatch(in: js, range: NSRange(js.startIndex..., in: js)) else {
-            return (nil, nil)
-        }
-        var fStart = hMatch.range.location
-        let lead = (js as NSString).substring(with: NSRange(location: fStart, length: 1))
-        if lead == "," || lead == ";" || lead == "\n" { fStart += 1 }
-        guard let fnBody = extractBalancedBraces(in: js, startingAt: fStart) else {
-            return (nil, nil)
-        }
-        let prefix = fnBody.hasPrefix("var ") || fnBody.hasPrefix("function") ? "" : "var "
-        return (targetName, "\(prefix)\(fnBody);")
-    }
 
-    private func extractBalancedBraces(in text: String, startingAt utf16Offset: Int) -> String? {
-        let ns = text as NSString
-        let len = ns.length
-        var i = utf16Offset
-        while i < len && ns.character(at: i) != 123 { i += 1 }
-        guard i < len else { return nil }
-        var depth = 0
-        var inSingle = false
-        var inDouble = false
-        var escaped = false
-        while i < len {
-            let ch = ns.character(at: i)
-            if escaped { escaped = false }
-            else if ch == 92 { escaped = true }
-            else if ch == 39 && !inDouble { inSingle.toggle() }
-            else if ch == 34 && !inSingle { inDouble.toggle() }
-            else if !inSingle && !inDouble {
-                if ch == 123 { depth += 1 }
-                else if ch == 125 {
-                    depth -= 1
-                    if depth == 0 {
-                        return ns.substring(with: NSRange(location: utf16Offset, length: i - utf16Offset + 1))
-                    }
+        var merged: [String: PlayerConfigEntry] = [:]
+        var latestData: Data?
+        for urlStr in Self.configUrls {
+            guard let url = URL(string: urlStr) else { continue }
+            var req = URLRequest(url: url)
+            req.assumesHTTP3Capable = false
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let parsed = try? JSONDecoder().decode(PlayerConfigFile.self, from: data) {
+                for (k, v) in parsed.players where merged[k] == nil {
+                    merged[k] = v
                 }
+                if latestData == nil { latestData = data }
             }
-            i += 1
+        }
+
+        if !merged.isEmpty {
+            cachedConfigs = merged
+            let file = PlayerConfigFile(schemaVersion: 1, players: merged)
+            if let encoded = try? JSONEncoder().encode(file) {
+                defaults.set(encoded, forKey: Self.configCacheKey)
+                defaults.set(Date().timeIntervalSince1970, forKey: Self.configCacheTimeKey)
+            }
+            return merged
+        }
+
+        if let cachedData = defaults.data(forKey: Self.configCacheKey),
+           let parsed = try? JSONDecoder().decode(PlayerConfigFile.self, from: cachedData) {
+            cachedConfigs = parsed.players
+            return parsed.players
+        }
+        return [:]
+    }
+
+    private func injectBridge(into js: String, sigExpr: String, nClass: String) -> String? {
+        let bridge = """
+        ;window._bcSig=function(INPUT){return \(sigExpr);};window._bcN=function(i){var u='https://x.googlevideo.com/videoplayback?n='+encodeURIComponent(i);try{return (new \(nClass)(u,true)).get('n');}catch(e){return \(nClass)(u,true).get('n');}};
+        """
+        let markers = ["})(_yt_player)", "})(this._yt_player)", "})(_yt_player,", "})("]
+        let tailStart = js.index(js.endIndex, offsetBy: -min(js.count, 1024))
+        for marker in markers {
+            if let range = js.range(of: marker, options: .backwards, range: tailStart..<js.endIndex) {
+                var out = js
+                out.insert(contentsOf: bridge, at: range.lowerBound)
+                return out
+            }
+        }
+        return nil
+    }
+
+    private func isValidSigExpr(_ expr: String) -> Bool {
+        guard expr.contains("INPUT"),
+              !expr.contains(";"),
+              !expr.contains("{"),
+              !expr.contains("}") else { return false }
+        return expr.range(of: #"^[a-zA-Z0-9_$]+\([^()]*INPUT[^()]*\)$"#, options: .regularExpression) != nil
+    }
+
+    private func isValidIdentifier(_ ident: String) -> Bool {
+        ident.range(of: #"^[a-zA-Z0-9_$]+$"#, options: .regularExpression) != nil
+    }
+
+    private func solveSignature(_ s: String) async -> String? {
+        await CipherWebRunner.shared.callSig(s)
+    }
+
+    private func solveN(_ n: String) async -> String? {
+        let out = await CipherWebRunner.shared.callN(n)
+        if let out, !out.isEmpty, out != "undefined", !out.hasPrefix("enhanced_except") {
+            return out
         }
         return nil
     }
@@ -266,5 +291,60 @@ actor YouTubePlayerJS {
             }
         }
         return out
+    }
+}
+
+@MainActor
+private final class CipherWebRunner: NSObject, WKNavigationDelegate {
+    static let shared = CipherWebRunner()
+
+    private var webView: WKWebView?
+    private var loadContinuation: CheckedContinuation<Void, Never>?
+    private var isScriptLoaded = false
+
+    private func ensureWebView() async {
+        if let webView, !webView.isLoading { return }
+        let config = WKWebViewConfiguration()
+        let wv = WKWebView(frame: .zero, configuration: config)
+        wv.navigationDelegate = self
+        self.webView = wv
+        await withCheckedContinuation { cont in
+            self.loadContinuation = cont
+            wv.loadHTMLString("<!DOCTYPE html><html><head></head><body></body></html>", baseURL: URL(string: "https://www.youtube.com"))
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loadContinuation?.resume()
+        loadContinuation = nil
+    }
+
+    func load(script: String) async -> Bool {
+        await ensureWebView()
+        guard let webView else { return false }
+        let evalScript = "\(script)\ntypeof window._bcSig === 'function' && typeof window._bcN === 'function';"
+        let result = try? await webView.evaluateJavaScript(evalScript)
+        let ok = (result as? Bool) ?? ((result as? NSNumber)?.boolValue ?? false)
+        isScriptLoaded = ok
+        return ok
+    }
+
+    func callSig(_ s: String) async -> String? {
+        guard isScriptLoaded, let webView, let lit = jsonStringLiteral(s) else { return nil }
+        let res = try? await webView.evaluateJavaScript("window._bcSig(\(lit));") as? String
+        return (res?.isEmpty == false && res != "undefined") ? res : nil
+    }
+
+    func callN(_ n: String) async -> String? {
+        guard isScriptLoaded, let webView, let lit = jsonStringLiteral(n) else { return nil }
+        let res = try? await webView.evaluateJavaScript("window._bcN(\(lit));") as? String
+        return (res?.isEmpty == false && res != "undefined") ? res : nil
+    }
+
+    private func jsonStringLiteral(_ value: String) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let arr = String(data: data, encoding: .utf8),
+              arr.count >= 2 else { return nil }
+        return String(arr.dropFirst().dropLast())
     }
 }
