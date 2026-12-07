@@ -37,6 +37,7 @@ actor YouTubePlayerJS {
 
     private var cached: PlayerScript?
     private var cachedConfigs: [String: PlayerConfigEntry]?
+    private var lastCallErr: String = "none"
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 15
@@ -48,7 +49,8 @@ actor YouTubePlayerJS {
     }
 
     func lastStatus() -> String {
-        cached?.status ?? "unloaded"
+        let base = cached?.status ?? "unloaded"
+        return lastCallErr == "none" ? base : "\(base),\(lastCallErr)"
     }
 
     func deobfuscateUrl(rawUrl: String?, signatureCipher: String?, videoId: String? = nil) async -> URL? {
@@ -59,9 +61,18 @@ actor YouTubePlayerJS {
             workingUrlString = rawUrl
         } else if let signatureCipher {
             let params = parseQueryString(signatureCipher)
-            guard let baseUrl = params["url"], let s = params["s"] else { return nil }
+            guard let baseUrl = params["url"], let s = params["s"] else {
+                lastCallErr = "bad-cipher-params"
+                return nil
+            }
             let sp = params["sp"] ?? "signature"
-            guard let script, script.isReady, let sig = await solveSignature(s) else { return nil }
+            guard let script, script.isReady else {
+                lastCallErr = "script-not-ready"
+                return nil
+            }
+            guard let sig = await solveSignature(s) else {
+                return nil
+            }
             let sep = baseUrl.contains("?") ? "&" : "?"
             let encodedSig = sig.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sig
             workingUrlString = "\(baseUrl)\(sep)\(sp)=\(encodedSig)"
@@ -156,13 +167,13 @@ actor YouTubePlayerJS {
             return cached
         }
 
-        let ok = await CipherWebRunner.shared.load(script: injected)
+        let (ok, evalErr) = await CipherWebRunner.shared.load(script: injected)
         let built = PlayerScript(
             playerUrl: finalJsUrlStr,
             playerHash: playerHash,
             sts: config.sts,
             isReady: ok,
-            status: ok ? "ok(\(playerHash))" : "webview-eval-err(\(playerHash))"
+            status: ok ? "ok(\(playerHash))" : "webview-eval-err(\(playerHash):\(evalErr ?? "false"))"
         )
         self.cached = built
         return built
@@ -197,7 +208,6 @@ actor YouTubePlayerJS {
         }
 
         var merged: [String: PlayerConfigEntry] = [:]
-        var latestData: Data?
         for urlStr in Self.configUrls {
             guard let url = URL(string: urlStr) else { continue }
             var req = URLRequest(url: url)
@@ -210,7 +220,6 @@ actor YouTubePlayerJS {
                 for (k, v) in parsed.players where merged[k] == nil {
                     merged[k] = v
                 }
-                if latestData == nil { latestData = data }
             }
         }
 
@@ -261,11 +270,17 @@ actor YouTubePlayerJS {
     }
 
     private func solveSignature(_ s: String) async -> String? {
-        await CipherWebRunner.shared.callSig(s)
+        let (out, err) = await CipherWebRunner.shared.callSig(s)
+        if out == nil {
+            lastCallErr = "sig-err:\(err ?? "nil")"
+        } else {
+            lastCallErr = "none"
+        }
+        return out
     }
 
     private func solveN(_ n: String) async -> String? {
-        let out = await CipherWebRunner.shared.callN(n)
+        let (out, _) = await CipherWebRunner.shared.callN(n)
         if let out, !out.isEmpty, out != "undefined", !out.hasPrefix("enhanced_except") {
             return out
         }
@@ -319,26 +334,45 @@ private final class CipherWebRunner: NSObject, WKNavigationDelegate {
         loadContinuation = nil
     }
 
-    func load(script: String) async -> Bool {
+    func load(script: String) async -> (Bool, String?) {
         await ensureWebView()
-        guard let webView else { return false }
-        let evalScript = "\(script)\ntypeof window._bcSig === 'function' && typeof window._bcN === 'function';"
-        let result = try? await webView.evaluateJavaScript(evalScript)
-        let ok = (result as? Bool) ?? ((result as? NSNumber)?.boolValue ?? false)
-        isScriptLoaded = ok
-        return ok
+        guard let webView else { return (false, "no-wv") }
+        let evalScript = "\(script);\ntypeof window._bcSig === 'function' && typeof window._bcN === 'function';"
+        do {
+            let result = try await webView.evaluateJavaScript(evalScript)
+            let ok = (result as? Bool) ?? ((result as? NSNumber)?.boolValue ?? false)
+            isScriptLoaded = ok
+            return (ok, nil)
+        } catch {
+            isScriptLoaded = false
+            return (false, error.localizedDescription)
+        }
     }
 
-    func callSig(_ s: String) async -> String? {
-        guard isScriptLoaded, let webView, let lit = jsonStringLiteral(s) else { return nil }
-        let res = try? await webView.evaluateJavaScript("window._bcSig(\(lit));") as? String
-        return (res?.isEmpty == false && res != "undefined") ? res : nil
+    func callSig(_ s: String) async -> (String?, String?) {
+        guard isScriptLoaded, let webView, let lit = jsonStringLiteral(s) else { return (nil, "not-loaded") }
+        do {
+            let res = try await webView.evaluateJavaScript("window._bcSig(\(lit));") as? String
+            if let res, !res.isEmpty, res != "undefined" {
+                return (res, nil)
+            }
+            return (nil, "empty-res")
+        } catch {
+            return (nil, error.localizedDescription)
+        }
     }
 
-    func callN(_ n: String) async -> String? {
-        guard isScriptLoaded, let webView, let lit = jsonStringLiteral(n) else { return nil }
-        let res = try? await webView.evaluateJavaScript("window._bcN(\(lit));") as? String
-        return (res?.isEmpty == false && res != "undefined") ? res : nil
+    func callN(_ n: String) async -> (String?, String?) {
+        guard isScriptLoaded, let webView, let lit = jsonStringLiteral(n) else { return (nil, "not-loaded") }
+        do {
+            let res = try await webView.evaluateJavaScript("window._bcN(\(lit));") as? String
+            if let res, !res.isEmpty, res != "undefined" {
+                return (res, nil)
+            }
+            return (nil, "empty-res")
+        } catch {
+            return (nil, error.localizedDescription)
+        }
     }
 
     private func jsonStringLiteral(_ value: String) -> String? {
