@@ -132,6 +132,21 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 403, var comps = URLComponents(url: originalURL, resolvingAgainstBaseURL: false) {
+            var items = comps.queryItems ?? []
+            items.removeAll { $0.name == "range" }
+            items.append(URLQueryItem(name: "range", value: "\(start)-\(end)"))
+            comps.queryItems = items
+            if let rangeUrl = comps.url {
+                var rReq = URLRequest(url: rangeUrl)
+                rReq.assumesHTTP3Capable = false
+                for (k, v) in headers { rReq.setValue(v, forHTTPHeaderField: k) }
+                let (rData, rResp) = try await session.data(for: rReq)
+                if let rHttp = rResp as? HTTPURLResponse, rHttp.statusCode < 400 {
+                    return (rData, rHttp)
+                }
+            }
+        }
         if http.statusCode >= 400 {
             throw NSError(domain: "StreamResourceLoader", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "OSStatus error \(http.statusCode)"

@@ -30,6 +30,19 @@ actor StreamResolver {
 
     private let profiles: [PlayerProfile] = [
         PlayerProfile(
+            name: "WEB_EMBEDDED_PLAYER",
+            clientName: "WEB_EMBEDDED_PLAYER",
+            clientVersion: "1.20250101.00.00",
+            clientId: "56",
+            userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+            osName: nil,
+            osVersion: nil,
+            deviceModel: nil,
+            isEmbedded: true,
+            preferHls: false,
+            isWeb: true
+        ),
+        PlayerProfile(
             name: "ANDROID_VR",
             clientName: "ANDROID_VR",
             clientVersion: "1.65.10",
@@ -79,19 +92,6 @@ actor StreamResolver {
             deviceModel: "iPhone16,2",
             isEmbedded: false,
             preferHls: true,
-            isWeb: false
-        ),
-        PlayerProfile(
-            name: "IOS_M4A",
-            clientName: "IOS",
-            clientVersion: "19.45.4",
-            clientId: "5",
-            userAgent: "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
-            osName: "iOS",
-            osVersion: "18.1.0.22B83",
-            deviceModel: "iPhone16,2",
-            isEmbedded: false,
-            preferHls: false,
             isWeb: false
         ),
         PlayerProfile(
@@ -147,15 +147,14 @@ actor StreamResolver {
                     diagnostics.append("\(profile.name): \(status)")
                     continue
                 }
-                let deepOk = await probeStream(stream, deepBoundary: true)
-                if deepOk {
+                if await probeStream(stream, deepBoundary: true) {
                     cache[videoId] = (stream, Date().addingTimeInterval(3600))
                     return stream
                 }
                 if openingFallback == nil, await probeStream(stream, deepBoundary: false) {
                     openingFallback = stream
                 }
-                diagnostics.append("\(profile.name): 403 at 1.5M")
+                diagnostics.append("\(profile.name): 403 past 2M")
             } catch {
                 diagnostics.append("\(profile.name): \(error.localizedDescription)")
             }
@@ -338,14 +337,24 @@ actor StreamResolver {
             var req = URLRequest(url: stream.url)
             req.assumesHTTP3Capable = false
             for (k, v) in stream.headers { req.setValue(v, forHTTPHeaderField: k) }
-            guard let (_, resp) = try? await session.data(for: req),
-                  let http = resp as? HTTPURLResponse else { return false }
-            return (200...299).contains(http.statusCode)
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  let m3u8 = String(data: data, encoding: .utf8) else { return false }
+            if !deepBoundary { return true }
+            let subUrls = m3u8.components(separatedBy: .newlines).filter { $0.hasPrefix("https://") }
+            guard let targetStr = subUrls.last, let targetUrl = URL(string: targetStr) else { return false }
+            var subReq = URLRequest(url: targetUrl)
+            subReq.assumesHTTP3Capable = false
+            for (k, v) in stream.headers { subReq.setValue(v, forHTTPHeaderField: k) }
+            guard let (_, subResp) = try? await session.data(for: subReq),
+                  let subHttp = subResp as? HTTPURLResponse else { return false }
+            return (200...299).contains(subHttp.statusCode)
         }
 
         let comps = URLComponents(url: stream.url, resolvingAgainstBaseURL: false)
         let clen = comps?.queryItems?.first(where: { $0.name == "clen" })?.value.flatMap(Int64.init)
-        let boundary: Int64 = 1_572_864
+        let boundary: Int64 = 2_097_152
         let start: Int64 = (deepBoundary && (clen ?? 0) > (boundary + 16_384)) ? boundary : 0
         let end = start + 16_383
 
@@ -354,12 +363,15 @@ actor StreamResolver {
         req.assumesHTTP3Capable = false
         req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         for (k, v) in stream.headers { req.setValue(v, forHTTPHeaderField: k) }
-        guard let (data, resp) = try? await session.data(for: req),
-              let http = resp as? HTTPURLResponse else { return false }
-        let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
-        return (200...299).contains(http.statusCode) &&
-            (contentType.hasPrefix("audio/") || contentType.hasPrefix("video/")) &&
-            !data.isEmpty
+        if let (data, resp) = try? await session.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200...299).contains(http.statusCode),
+           let contentType = http.value(forHTTPHeaderField: "Content-Type"),
+           (contentType.hasPrefix("audio/") || contentType.hasPrefix("video/")),
+           !data.isEmpty {
+            return true
+        }
+        return false
     }
 
     private func generateCpn() -> String {
