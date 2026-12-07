@@ -18,6 +18,7 @@
 		8017BD127F42FB0CD7F2BAAD /* PlaylistOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A28C61FD94F7DB591BF642B /* PlaylistOrder.swift */; };
 		EC76F7E0244FE481B333CD36 /* PoTokenWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C7D8AD8BC418A802E8925AC /* PoTokenWebView.swift */; };
 		C25D718FDF296CF74B29271F /* StreamResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FA678342A51E694F5938F29 /* StreamResolver.swift */; };
+		1194724F9E79C76BACF53714 /* YouTubePlayerJS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61CF1B13F6142336FDF6CAE1 /* YouTubePlayerJS.swift */; };
 		E65F154DA7886283616BAD24 /* YtMusicRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED10FC846581AC78221EB09C /* YtMusicRepository.swift */; };
 		CFBED7EE6F5BB66E56AAF778 /* JamInvite.swift in Sources */ = {isa = PBXBuildFile; fileRef = 786247D579FCF678053CF705 /* JamInvite.swift */; };
 		BEE4D239CCA939B884B6BB4C /* ListenTogetherClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8653A99253CF3CE1D585DF7 /* ListenTogetherClient.swift */; };
@@ -70,6 +71,7 @@
 		6A28C61FD94F7DB591BF642B /* PlaylistOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Data/PlaylistOrder.swift"; sourceTree = "<group>"; };
 		8C7D8AD8BC418A802E8925AC /* PoTokenWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Data/PoTokenWebView.swift"; sourceTree = "<group>"; };
 		4FA678342A51E694F5938F29 /* StreamResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Data/StreamResolver.swift"; sourceTree = "<group>"; };
+		61CF1B13F6142336FDF6CAE1 /* YouTubePlayerJS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Data/YouTubePlayerJS.swift"; sourceTree = "<group>"; };
 		ED10FC846581AC78221EB09C /* YtMusicRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Data/YtMusicRepository.swift"; sourceTree = "<group>"; };
 		786247D579FCF678053CF705 /* JamInvite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ListenTogether/JamInvite.swift"; sourceTree = "<group>"; };
 		A8653A99253CF3CE1D585DF7 /* ListenTogetherClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ListenTogether/ListenTogetherClient.swift"; sourceTree = "<group>"; };
@@ -145,6 +147,7 @@
 				6A28C61FD94F7DB591BF642B /* PlaylistOrder.swift */,
 				8C7D8AD8BC418A802E8925AC /* PoTokenWebView.swift */,
 				4FA678342A51E694F5938F29 /* StreamResolver.swift */,
+				61CF1B13F6142336FDF6CAE1 /* YouTubePlayerJS.swift */,
 				ED10FC846581AC78221EB09C /* YtMusicRepository.swift */,
 				786247D579FCF678053CF705 /* JamInvite.swift */,
 				A8653A99253CF3CE1D585DF7 /* ListenTogetherClient.swift */,
@@ -276,6 +279,7 @@
 				8017BD127F42FB0CD7F2BAAD /* PlaylistOrder.swift in Sources */,
 				EC76F7E0244FE481B333CD36 /* PoTokenWebView.swift in Sources */,
 				C25D718FDF296CF74B29271F /* StreamResolver.swift in Sources */,
+				1194724F9E79C76BACF53714 /* YouTubePlayerJS.swift in Sources */,
 				E65F154DA7886283616BAD24 /* YtMusicRepository.swift in Sources */,
 				CFBED7EE6F5BB66E56AAF778 /* JamInvite.swift in Sources */,
 				BEE4D239CCA939B884B6BB4C /* ListenTogetherClient.swift in Sources */,

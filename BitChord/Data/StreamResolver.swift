@@ -26,9 +26,24 @@ actor StreamResolver {
         let isEmbedded: Bool
         let preferHls: Bool
         let isWeb: Bool
+        let needsSignatureTimestamp: Bool
     }
 
     private let profiles: [PlayerProfile] = [
+        PlayerProfile(
+            name: "TVHTML5",
+            clientName: "TVHTML5",
+            clientVersion: "7.20250101.10.00",
+            clientId: "7",
+            userAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            osName: nil,
+            osVersion: nil,
+            deviceModel: nil,
+            isEmbedded: false,
+            preferHls: false,
+            isWeb: true,
+            needsSignatureTimestamp: true
+        ),
         PlayerProfile(
             name: "WEB_EMBEDDED_PLAYER",
             clientName: "WEB_EMBEDDED_PLAYER",
@@ -40,7 +55,8 @@ actor StreamResolver {
             deviceModel: nil,
             isEmbedded: true,
             preferHls: false,
-            isWeb: true
+            isWeb: true,
+            needsSignatureTimestamp: true
         ),
         PlayerProfile(
             name: "ANDROID_VR",
@@ -53,7 +69,8 @@ actor StreamResolver {
             deviceModel: "Quest 3",
             isEmbedded: false,
             preferHls: false,
-            isWeb: false
+            isWeb: false,
+            needsSignatureTimestamp: false
         ),
         PlayerProfile(
             name: "ANDROID",
@@ -66,20 +83,8 @@ actor StreamResolver {
             deviceModel: "Pixel 8",
             isEmbedded: false,
             preferHls: false,
-            isWeb: false
-        ),
-        PlayerProfile(
-            name: "ANDROID_VR_LEGACY",
-            clientName: "ANDROID_VR",
-            clientVersion: "1.43.32",
-            clientId: "28",
-            userAgent: "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/107.0.5284.2)",
-            osName: "Android",
-            osVersion: "12",
-            deviceModel: "Quest 3",
-            isEmbedded: false,
-            preferHls: false,
-            isWeb: false
+            isWeb: false,
+            needsSignatureTimestamp: false
         ),
         PlayerProfile(
             name: "IOS_HLS",
@@ -92,20 +97,8 @@ actor StreamResolver {
             deviceModel: "iPhone16,2",
             isEmbedded: false,
             preferHls: true,
-            isWeb: false
-        ),
-        PlayerProfile(
-            name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientVersion: "2.0",
-            clientId: "85",
-            userAgent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/76.0.3809.109 TV Safari/537.36",
-            osName: nil,
-            osVersion: nil,
-            deviceModel: nil,
-            isEmbedded: true,
-            preferHls: false,
-            isWeb: true
+            isWeb: false,
+            needsSignatureTimestamp: false
         )
     ]
 
@@ -226,11 +219,11 @@ actor StreamResolver {
             "racyCheckOk": true
         ]
         if profile.isWeb {
-            body["playbackContext"] = [
-                "contentPlaybackContext": [
-                    "html5Preference": "HTML5_PREF_WANTS"
-                ]
-            ]
+            var contentPlayback: [String: Any] = ["html5Preference": "HTML5_PREF_WANTS"]
+            if profile.needsSignatureTimestamp, let sts = await YouTubePlayerJS.shared.signatureTimestamp() {
+                contentPlayback["signatureTimestamp"] = sts
+            }
+            body["playbackContext"] = ["contentPlaybackContext": contentPlayback]
         }
 
         var req = URLRequest(url: url)
@@ -240,6 +233,10 @@ actor StreamResolver {
         req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(profile.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
         req.setValue(profile.clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
+        if profile.isWeb {
+            req.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+            req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
+        }
         if let vd { req.setValue(vd, forHTTPHeaderField: "X-Goog-Visitor-Id") }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -271,11 +268,9 @@ actor StreamResolver {
         }
 
         let adaptive = streamingData["adaptiveFormats"] as? [[String: Any]] ?? []
-        let regular = streamingData["formats"] as? [[String: Any]] ?? []
-
         let m4aFormats = adaptive.filter {
             let mime = ($0["mimeType"] as? String) ?? ""
-            return mime.contains("audio/mp4") && ($0["url"] as? String) != nil
+            return mime.contains("audio/mp4") && (($0["url"] as? String) != nil || ($0["signatureCipher"] as? String) != nil)
         }
 
         let sorted = m4aFormats.sorted { a, b in
@@ -284,21 +279,28 @@ actor StreamResolver {
             return aBitrate > bBitrate
         }
 
-        if let chosen = sorted.first(where: { ((($0["bitrate"] as? Int) ?? 0) / 1000) <= maxKbps }) ?? sorted.last,
-           let urlStr = chosen["url"] as? String,
-           let mediaUrl = URL(string: urlStr) {
-            let kbps = ((chosen["bitrate"] as? Int) ?? 128_000) / 1000
-            let mime = (chosen["mimeType"] as? String) ?? "audio/mp4"
-            return (ResolvedStream(
-                videoId: videoId,
-                url: mediaUrl,
-                headers: ["User-Agent": profile.userAgent],
-                kbps: kbps,
-                mimeType: mime,
-                loudnessDb: loudnessDb,
-                clientName: profile.name,
-                isLossless: false
-            ), "OK")
+        if let chosen = sorted.first(where: { ((($0["bitrate"] as? Int) ?? 0) / 1000) <= maxKbps }) ?? sorted.last {
+            let rawUrl = chosen["url"] as? String
+            let cipher = chosen["signatureCipher"] as? String
+            if let mediaUrl = await YouTubePlayerJS.shared.deobfuscateUrl(rawUrl: rawUrl, signatureCipher: cipher) {
+                var mediaHeaders = ["User-Agent": profile.userAgent]
+                if profile.isWeb {
+                    mediaHeaders["Origin"] = "https://www.youtube.com"
+                    mediaHeaders["Referer"] = "https://www.youtube.com/"
+                }
+                let kbps = ((chosen["bitrate"] as? Int) ?? 128_000) / 1000
+                let mime = (chosen["mimeType"] as? String) ?? "audio/mp4"
+                return (ResolvedStream(
+                    videoId: videoId,
+                    url: mediaUrl,
+                    headers: mediaHeaders,
+                    kbps: kbps,
+                    mimeType: mime,
+                    loudnessDb: loudnessDb,
+                    clientName: profile.name,
+                    isLossless: false
+                ), "OK")
+            }
         }
 
         if let hlsStr = streamingData["hlsManifestUrl"] as? String, let hlsUrl = URL(string: hlsStr) {
@@ -314,22 +316,7 @@ actor StreamResolver {
             ), "OK")
         }
 
-        if let muxed = regular.first(where: { (($0["mimeType"] as? String)?.contains("video/mp4") == true) && ($0["url"] as? String) != nil }),
-           let urlStr = muxed["url"] as? String,
-           let mediaUrl = URL(string: urlStr) {
-            return (ResolvedStream(
-                videoId: videoId,
-                url: mediaUrl,
-                headers: ["User-Agent": profile.userAgent],
-                kbps: ((muxed["bitrate"] as? Int) ?? 128_000) / 1000,
-                mimeType: (muxed["mimeType"] as? String) ?? "video/mp4",
-                loudnessDb: loudnessDb,
-                clientName: profile.name,
-                isLossless: false
-            ), "OK")
-        }
-
-        return (nil, "ciphered/no-m4a (\(playStatus))")
+        return (nil, "cipher-decode-failed (\(playStatus))")
     }
 
     private func probeStream(_ stream: ResolvedStream, deepBoundary: Bool) async -> Bool {
