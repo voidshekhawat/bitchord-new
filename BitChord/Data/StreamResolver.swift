@@ -284,7 +284,7 @@ actor StreamResolver {
             req.setValue(origin, forHTTPHeaderField: "Origin")
             req.setValue("\(origin)/", forHTTPHeaderField: "Referer")
         }
-        if profile.useCookies, let cookie = InnertubeClient.shared.cookie, !cookie.isEmpty {
+        if profile.useCookies, let cookie = await InnertubeClient.shared.cookie, !cookie.isEmpty {
             req.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
         if let vd { req.setValue(vd, forHTTPHeaderField: "X-Goog-Visitor-Id") }
