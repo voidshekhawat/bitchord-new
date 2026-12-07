@@ -175,16 +175,41 @@ actor StreamResolver {
         cache.removeAll()
     }
 
+    private func fetchAndroidVisitorId(profile: PlayerProfile) async -> String? {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/visitor_id") else { return nil }
+        let body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": profile.clientName,
+                    "clientVersion": profile.clientVersion
+                ]
+            ]
+        ]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.assumesHTTP3Capable = false
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, _) = try? await session.data(for: req),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rc = json["responseContext"] as? [String: Any],
+              let vd = rc["visitorData"] as? String else { return nil }
+        return vd
+    }
+
     private func fetchPlayerStream(videoId: String, profile: PlayerProfile, maxKbps: Int) async throws -> (ResolvedStream?, String) {
         guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             return (nil, "bad url")
         }
+        let vd = profile.isWeb ? nil : await fetchAndroidVisitorId(profile: profile)
         var client: [String: Any] = [
             "clientName": profile.clientName,
             "clientVersion": profile.clientVersion,
             "hl": LocaleTags.ytHl(LocaleTags.systemTag()),
             "gl": LocaleTags.ytGl(LocaleTags.systemTag())
         ]
+        if let vd { client["visitorData"] = vd }
         if let osName = profile.osName { client["osName"] = osName }
         if let osVersion = profile.osVersion { client["osVersion"] = osVersion }
         if let deviceModel = profile.deviceModel { client["deviceModel"] = deviceModel }
@@ -216,6 +241,7 @@ actor StreamResolver {
         req.setValue(profile.userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(profile.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
         req.setValue(profile.clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
+        if let vd { req.setValue(vd, forHTTPHeaderField: "X-Goog-Visitor-Id") }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, _) = try await session.data(for: req)

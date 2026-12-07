@@ -5,9 +5,19 @@ final class YtMusicRepository: ObservableObject {
     static let shared = YtMusicRepository()
 
     @Published var likedVideoIds: Set<String> = []
+    @Published var likedSongs: [Song] = []
+    private let localLikesKey = "bitchord_local_liked_songs_v1"
     @Published var isSignedIn: Bool = false
     @Published var account: Account?
     @Published var channels: [AccountChannel] = []
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: localLikesKey),
+           let decoded = try? JSONDecoder().decode([Song].self, from: data) {
+            self.likedSongs = decoded
+            self.likedVideoIds = Set(decoded.map(\.videoId))
+        }
+    }
 
     func fetchHome(continuation: String? = nil) async throws -> HomeFeed {
         let json = try await InnertubeClient.shared.browse(browseId: "FEmusic_home", continuation: continuation)
@@ -63,13 +73,21 @@ final class YtMusicRepository: ObservableObject {
         return InnertubeParser.parseWatchQueue(json)
     }
 
-    func toggleLike(videoId: String) async {
-        let wasLiked = likedVideoIds.contains(videoId)
-        if wasLiked { likedVideoIds.remove(videoId) } else { likedVideoIds.insert(videoId) }
-        do {
-            try await InnertubeClient.shared.rate(videoId: videoId, status: wasLiked ? .indifferent : .like)
-        } catch {
-            if wasLiked { likedVideoIds.insert(videoId) } else { likedVideoIds.remove(videoId) }
+    func toggleLike(song: Song) async {
+        let wasLiked = likedVideoIds.contains(song.videoId)
+        if wasLiked {
+            likedVideoIds.remove(song.videoId)
+            likedSongs.removeAll { $0.videoId == song.videoId }
+        } else {
+            likedVideoIds.insert(song.videoId)
+            likedSongs.removeAll { $0.videoId == song.videoId }
+            likedSongs.insert(song, at: 0)
+        }
+        if let data = try? JSONEncoder().encode(likedSongs) {
+            UserDefaults.standard.set(data, forKey: localLikesKey)
+        }
+        if isSignedIn {
+            try? await InnertubeClient.shared.rate(videoId: song.videoId, status: wasLiked ? .indifferent : .like)
         }
     }
 

@@ -21,59 +21,118 @@ enum LyricsProviders {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    // 1. BetterLyrics (Apple TTML)
+    private static func getText(_ url: URL, userAgent: String = "BitChord/1.10.1 (iOS)") async -> String? {
+        var req = URLRequest(url: url)
+        req.assumesHTTP3Capable = false
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func parseProviderPayload(_ body: String) -> [LyricLine]? {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("<") {
+            let parsed = TtmlParser.parse(trimmed)
+            return parsed.isEmpty ? nil : parsed
+        }
+        if let data = trimmed.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let ttml = json["ttml"] as? String, !ttml.isEmpty {
+                let parsed = TtmlParser.parse(ttml)
+                if !parsed.isEmpty { return parsed }
+            }
+            if let lrc = json["lyrics"] as? String, !lrc.isEmpty {
+                if lrc.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") {
+                    let parsed = TtmlParser.parse(lrc)
+                    if !parsed.isEmpty { return parsed }
+                } else {
+                    let parsed = LrcParser.parse(lrc)
+                    if !parsed.isEmpty { return parsed }
+                }
+            }
+        }
+        let lrcFallback = LrcParser.parse(trimmed)
+        return lrcFallback.isEmpty ? nil : lrcFallback
+    }
+
+    // 1. BetterLyrics (https://lyrics-api.boidu.dev/getLyrics)
     static func fetchBetterLyrics(title: String, artist: String, durationMs: Int64) async -> [LyricLine]? {
         var comps = URLComponents(string: "https://lyrics-api.boidu.dev/getLyrics")!
-        comps.queryItems = [
+        var items = [
             URLQueryItem(name: "s", value: cleanTitle(title)),
-            URLQueryItem(name: "a", value: artist),
-            URLQueryItem(name: "d", value: String(max(0, durationMs / 1000)))
+            URLQueryItem(name: "a", value: artist)
         ]
-        guard let url = comps.url,
-              let (data, _) = try? await session.data(from: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let ttml = json["ttml"] as? String else { return nil }
-        let parsed = TtmlParser.parse(ttml)
-        return parsed.isEmpty ? nil : parsed
+        let seconds = durationMs / 1000
+        if seconds > 0 { items.append(URLQueryItem(name: "d", value: String(seconds))) }
+        comps.queryItems = items
+        guard let url = comps.url, let body = await getText(url) else { return nil }
+        return parseProviderPayload(body)
     }
 
-    // 2. BiniLyrics (ISRC / Apple TTML)
+    // 2. BiniLyrics (https://lyrics-api.binimum.org/)
     static func fetchBiniLyrics(title: String, artist: String, durationMs: Int64) async -> [LyricLine]? {
-        var comps = URLComponents(string: "https://lyrics.binimum.org/search")!
-        comps.queryItems = [
-            URLQueryItem(name: "title", value: cleanTitle(title)),
-            URLQueryItem(name: "artist", value: artist),
-            URLQueryItem(name: "duration", value: String(max(0, durationMs / 1000)))
+        var comps = URLComponents(string: "https://lyrics-api.binimum.org/")!
+        var items = [
+            URLQueryItem(name: "track", value: cleanTitle(title)),
+            URLQueryItem(name: "artist", value: artist)
         ]
+        let seconds = durationMs / 1000
+        if seconds > 0 { items.append(URLQueryItem(name: "duration", value: String(seconds))) }
+        comps.queryItems = items
         guard let url = comps.url,
-              let (data, _) = try? await session.data(from: url),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-              let first = arr.first,
+              let body = await getText(url),
+              let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = json["results"] as? [[String: Any]],
+              let first = results.first,
               let lyricsUrlStr = first["lyricsUrl"] as? String,
               let lyricsUrl = URL(string: lyricsUrlStr),
-              let (ttmlData, _) = try? await session.data(from: lyricsUrl),
-              let ttml = String(data: ttmlData, encoding: .utf8) else { return nil }
-        let parsed = TtmlParser.parse(ttml)
-        return parsed.isEmpty ? nil : parsed
+              let ttml = await getText(lyricsUrl) else { return nil }
+        return parseProviderPayload(ttml)
     }
 
-    // 3. LRCLIB
+    // 3. lrc.red (https://lrc.red/search.json)
+    static func fetchLrcRed(title: String, artist: String, durationMs: Int64) async -> [LyricLine]? {
+        var comps = URLComponents(string: "https://lrc.red/search.json")!
+        comps.queryItems = [URLQueryItem(name: "q", value: "\(cleanTitle(title)) \(artist)")]
+        guard let url = comps.url,
+              let body = await getText(url),
+              let data = body.data(using: .utf8),
+              let hits = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let isrc = hits.first?["isrc"] as? String,
+              !isrc.isEmpty,
+              let ttmlUrl = URL(string: "https://lrc.red/s/\(isrc).ttml"),
+              let ttml = await getText(ttmlUrl) else { return nil }
+        return parseProviderPayload(ttml)
+    }
+
+    // 4. LRCLIB (https://lrclib.net/api)
     static func fetchLrcLib(title: String, artist: String, durationMs: Int64) async -> [LyricLine]? {
         let cleaned = cleanTitle(title)
-        var comps = URLComponents(string: "https://lrclib.net/api/get")!
-        comps.queryItems = [
-            URLQueryItem(name: "track_name", value: cleaned),
-            URLQueryItem(name: "artist_name", value: artist),
-            URLQueryItem(name: "duration", value: String(max(1, durationMs / 1000)))
-        ]
-        if let url = comps.url, let lines = await requestLrcLib(url: url) {
-            return lines
+        let seconds = durationMs / 1000
+        if seconds > 0 {
+            var comps = URLComponents(string: "https://lrclib.net/api/get")!
+            comps.queryItems = [
+                URLQueryItem(name: "track_name", value: cleaned),
+                URLQueryItem(name: "artist_name", value: artist),
+                URLQueryItem(name: "duration", value: String(seconds))
+            ]
+            if let url = comps.url,
+               let body = await getText(url, userAgent: "BitChord (https://github.com/kushagrasinghx/BitChord)"),
+               let lines = parseLrcLibObject(body) {
+                return lines
+            }
         }
+
         var search = URLComponents(string: "https://lrclib.net/api/search")!
         search.queryItems = [URLQueryItem(name: "q", value: "\(cleaned) \(artist)")]
         guard let sUrl = search.url,
-              let (data, _) = try? await session.data(from: sUrl),
+              let body = await getText(sUrl, userAgent: "BitChord (https://github.com/kushagrasinghx/BitChord)"),
+              let data = body.data(using: .utf8),
               let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+
         for item in list {
             if let synced = item["syncedLyrics"] as? String, !synced.isEmpty {
                 let parsed = LrcParser.parse(synced)
@@ -89,11 +148,8 @@ enum LyricsProviders {
         return nil
     }
 
-    private static func requestLrcLib(url: URL) async -> [LyricLine]? {
-        var req = URLRequest(url: url)
-        req.setValue("BitChord (https://github.com/kushagrasinghx/BitChord)", forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+    private static func parseLrcLibObject(_ body: String) -> [LyricLine]? {
+        guard let data = body.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if let synced = json["syncedLyrics"] as? String, !synced.isEmpty {
             let parsed = LrcParser.parse(synced)
@@ -108,7 +164,7 @@ enum LyricsProviders {
         return nil
     }
 
-    // 4. YouTube Music timedLyricsModel
+    // 5. YouTube Music timedLyricsModel
     static func fetchYouTubeMusic(videoId: String) async -> [LyricLine]? {
         guard let nextJson = try? await InnertubeClient.shared.next(videoId: videoId) else { return nil }
         let tabs = InnertubeParser.collectRenderers(nextJson, named: "tabRenderer")

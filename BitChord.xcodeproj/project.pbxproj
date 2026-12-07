@@ -32,6 +32,7 @@
 		8267A5962C14BADC6185D76C /* TopPicks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0C1EEA55AA410C357ECD99C /* TopPicks.swift */; };
 		70EEA1BC797C4102627660F5 /* AudioPlayerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FE8E57F4E3A4BB82E99A332 /* AudioPlayerManager.swift */; };
 		5AA9A2AABF2615AF0414F83D /* DownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DAFBC545E273C3FF692669 /* DownloadManager.swift */; };
+		61E24FBF087C9D54B142815A /* EqualizerAudioTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5027699CDC6F8C86B5AA5606 /* EqualizerAudioTap.swift */; };
 		96E4EDBB55336BEA9E1EBAA2 /* EqualizerDSP.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB1AF69148DDB4D90219DAC7 /* EqualizerDSP.swift */; };
 		3566B140ACC696CC64DBA305 /* QueueTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = E81877B18BB37EBE484A7C05 /* QueueTimeline.swift */; };
 		9A0C93ECF538BBB130287545 /* ServerClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76D5792E55758BAE5D804583 /* ServerClock.swift */; };
@@ -83,6 +84,7 @@
 		E0C1EEA55AA410C357ECD99C /* TopPicks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Models/TopPicks.swift"; sourceTree = "<group>"; };
 		7FE8E57F4E3A4BB82E99A332 /* AudioPlayerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/AudioPlayerManager.swift"; sourceTree = "<group>"; };
 		90DAFBC545E273C3FF692669 /* DownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/DownloadManager.swift"; sourceTree = "<group>"; };
+		5027699CDC6F8C86B5AA5606 /* EqualizerAudioTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/EqualizerAudioTap.swift"; sourceTree = "<group>"; };
 		EB1AF69148DDB4D90219DAC7 /* EqualizerDSP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/EqualizerDSP.swift"; sourceTree = "<group>"; };
 		E81877B18BB37EBE484A7C05 /* QueueTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/QueueTimeline.swift"; sourceTree = "<group>"; };
 		76D5792E55758BAE5D804583 /* ServerClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Playback/ServerClock.swift"; sourceTree = "<group>"; };
@@ -157,6 +159,7 @@
 				E0C1EEA55AA410C357ECD99C /* TopPicks.swift */,
 				7FE8E57F4E3A4BB82E99A332 /* AudioPlayerManager.swift */,
 				90DAFBC545E273C3FF692669 /* DownloadManager.swift */,
+				5027699CDC6F8C86B5AA5606 /* EqualizerAudioTap.swift */,
 				EB1AF69148DDB4D90219DAC7 /* EqualizerDSP.swift */,
 				E81877B18BB37EBE484A7C05 /* QueueTimeline.swift */,
 				76D5792E55758BAE5D804583 /* ServerClock.swift */,
@@ -287,6 +290,7 @@
 				8267A5962C14BADC6185D76C /* TopPicks.swift in Sources */,
 				70EEA1BC797C4102627660F5 /* AudioPlayerManager.swift in Sources */,
 				5AA9A2AABF2615AF0414F83D /* DownloadManager.swift in Sources */,
+				61E24FBF087C9D54B142815A /* EqualizerAudioTap.swift in Sources */,
 				96E4EDBB55336BEA9E1EBAA2 /* EqualizerDSP.swift in Sources */,
 				3566B140ACC696CC64DBA305 /* QueueTimeline.swift in Sources */,
 				9A0C93ECF538BBB130287545 /* ServerClock.swift in Sources */,

@@ -108,7 +108,7 @@ struct NowPlayingView: View {
             }
             Spacer()
             Button {
-                Task { await repo.toggleLike(videoId: song.videoId) }
+                Task { await repo.toggleLike(song: song) }
             } label: {
                 let liked = repo.likedVideoIds.contains(song.videoId)
                 Image(systemName: liked ? "heart.fill" : "heart")

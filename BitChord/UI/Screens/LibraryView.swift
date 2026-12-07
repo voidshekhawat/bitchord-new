@@ -88,6 +88,30 @@ struct LibraryView: View {
                     }
                 }
 
+                let combinedLikes: [Song] = {
+                    let remote = libraryPage?.likedSongs ?? []
+                    var seen = Set(repo.likedSongs.map(\.videoId))
+                    return repo.likedSongs + remote.filter { seen.insert($0.videoId).inserted }
+                }()
+                if !combinedLikes.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Liked Music")
+                            .font(.system(size: 20, weight: .bold))
+                            .padding(.horizontal, 16)
+                        ForEach(combinedLikes) { song in
+                            SongRowView(
+                                song: song,
+                                isPlaying: player.currentSong?.videoId == song.videoId,
+                                onTap: { player.playSong(song, in: combinedLikes) },
+                                onPlayNext: { player.playNext(song) },
+                                onAddToQueue: { player.addToQueue(song) },
+                                onDownload: { Task { await downloads.download(song) } }
+                            )
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+
                 if !repo.isSignedIn {
                     VStack(spacing: 14) {
                         Image(systemName: "person.crop.circle.badge.plus")

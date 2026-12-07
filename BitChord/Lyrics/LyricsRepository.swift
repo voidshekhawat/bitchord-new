@@ -6,13 +6,13 @@ final class LyricsRepository: ObservableObject {
 
     private var cache: [String: LyricsResult] = [:]
 
-    func fetchLyrics(for song: Song, preferredSource: LyricsSource? = nil) async -> LyricsResult? {
+    func fetchLyrics(for song: Song, durationMsOverride: Int64 = 0, preferredSource: LyricsSource? = nil) async -> LyricsResult? {
         if preferredSource == nil, let cached = cache[song.videoId] {
             return cached
         }
-        let durationMs = song.durationMillis
+        let durationMs = song.durationMillis > 0 ? song.durationMillis : durationMsOverride
         let order: [LyricsSource] = preferredSource.map { [$0] }
-            ?? [.betterLyrics, .biniLyrics, .lrclib, .youtubeMusic]
+            ?? [.betterLyrics, .biniLyrics, .lrcRed, .lrclib, .youtubeMusic]
 
         var plainFallback: LyricsResult?
         for source in order {
@@ -22,6 +22,8 @@ final class LyricsRepository: ObservableObject {
                 lines = await LyricsProviders.fetchBetterLyrics(title: song.title, artist: song.artist, durationMs: durationMs)
             case .biniLyrics:
                 lines = await LyricsProviders.fetchBiniLyrics(title: song.title, artist: song.artist, durationMs: durationMs)
+            case .lrcRed:
+                lines = await LyricsProviders.fetchLrcRed(title: song.title, artist: song.artist, durationMs: durationMs)
             case .lrclib:
                 lines = await LyricsProviders.fetchLrcLib(title: song.title, artist: song.artist, durationMs: durationMs)
             case .youtubeMusic:

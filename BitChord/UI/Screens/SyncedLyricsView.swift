@@ -63,14 +63,24 @@ struct SyncedLyricsView: View {
                 }
             } else {
                 Spacer()
-                Text("No lyrics found for this track")
-                    .foregroundStyle(.white.opacity(0.6))
+                VStack(spacing: 12) {
+                    Text("No lyrics found for this track")
+                        .foregroundStyle(.white.opacity(0.6))
+                    Button("Retry") {
+                        Task {
+                            isLoading = true
+                            result = await LyricsRepository.shared.fetchLyrics(for: song, durationMsOverride: player.durationMs, preferredSource: preferredSource)
+                            isLoading = false
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
                 Spacer()
             }
         }
         .task(id: "\(song.videoId)|\(preferredSource?.rawValue ?? "")") {
             isLoading = true
-            result = await LyricsRepository.shared.fetchLyrics(for: song, preferredSource: preferredSource)
+            result = await LyricsRepository.shared.fetchLyrics(for: song, durationMsOverride: player.durationMs, preferredSource: preferredSource)
             isLoading = false
         }
     }

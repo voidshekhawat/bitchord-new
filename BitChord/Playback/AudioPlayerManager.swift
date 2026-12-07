@@ -188,6 +188,9 @@ final class AudioPlayerManager: ObservableObject {
                 self.endObserver = nil
             }
 
+            if let audioMix = await EqualizerAudioTap.makeAudioMix(for: item.asset) {
+                item.audioMix = audioMix
+            }
             let newPlayer = AVPlayer(playerItem: item)
             self.player = newPlayer
             observePlayer(newPlayer, item: item)
