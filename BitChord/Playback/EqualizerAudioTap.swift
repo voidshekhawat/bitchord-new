@@ -79,7 +79,7 @@ final class EqualizerAudioTap {
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
             clientInfo: Unmanaged.passRetained(context).toOpaque(),
-            init: { tap, clientInfo, tapStorageOut in
+            init: { _, clientInfo, tapStorageOut in
                 tapStorageOut.pointee = clientInfo
             },
             finalize: { tap in
@@ -134,9 +134,9 @@ final class EqualizerAudioTap {
             }
         )
 
-        var tapOut: Unmanaged<MTAudioProcessingTap>?
+        var tapOut: MTAudioProcessingTap?
         let err = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tapOut)
-        guard err == noErr, let tap = tapOut?.takeRetainedValue() else { return nil }
+        guard err == noErr, let tap = tapOut else { return nil }
 
         let params = AVMutableAudioMixInputParameters(track: track)
         params.audioTapProcessor = tap
