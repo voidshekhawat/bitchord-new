@@ -243,10 +243,10 @@ actor YouTubePlayerJS {
 
     private func injectBridge(into js: String, sigExpr: String, nClass: String) -> String? {
         let bridge = """
-        ;window._bcSig=function(INPUT){try{return 'OK:'+String(\(sigExpr));}catch(e){return 'ERR:'+(e&&e.message?e.message:String(e));}};window._bcN=function(i){var u='https://x.googlevideo.com/videoplayback?n='+encodeURIComponent(i);try{return 'OK:'+String((new \(nClass)(u,true)).get('n'));}catch(e){try{return 'OK:'+String((new g.\(nClass)(u,true)).get('n'));}catch(e2){return 'ERR:'+(e2&&e2.message?e2.message:String(e2));}}};
+        ;window._bcSig=function(INPUT){return \(sigExpr);};window._bcN=function(i){var u='https://x.googlevideo.com/videoplayback?n='+encodeURIComponent(i);try{return (new \(nClass)(u,true)).get('n');}catch(e){return \(nClass)(u,true).get('n');}};
         """
         let markers = ["})(_yt_player)", "})(this._yt_player)", "})(_yt_player,", "})("]
-        let tailStart = js.index(js.endIndex, offsetBy: -min(js.count, 4096))
+        let tailStart = js.index(js.endIndex, offsetBy: -min(js.count, 1024))
         for marker in markers {
             if let range = js.range(of: marker, options: .backwards, range: tailStart..<js.endIndex) {
                 var out = js
@@ -271,26 +271,18 @@ actor YouTubePlayerJS {
 
     private func solveSignature(_ s: String) async -> String? {
         let (out, err) = await CipherWebRunner.shared.callSig(s)
-        if let out, out.hasPrefix("OK:") {
+        if out == nil {
+            lastCallErr = "sig-err:\(err ?? "nil")"
+        } else {
             lastCallErr = "none"
-            let val = String(out.dropFirst(3))
-            return val.isEmpty || val == "undefined" ? nil : val
         }
-        if let out, out.hasPrefix("ERR:") {
-            lastCallErr = "sig-js:\(out.dropFirst(4))"
-            return nil
-        }
-        lastCallErr = "sig-err:\(err ?? "nil")"
-        return nil
+        return out
     }
 
     private func solveN(_ n: String) async -> String? {
         let (out, _) = await CipherWebRunner.shared.callN(n)
-        if let out, out.hasPrefix("OK:") {
-            let val = String(out.dropFirst(3))
-            if !val.isEmpty, val != "undefined", !val.hasPrefix("enhanced_except") {
-                return val
-            }
+        if let out, !out.isEmpty, out != "undefined", !out.hasPrefix("enhanced_except") {
+            return out
         }
         return nil
     }
@@ -353,7 +345,7 @@ private final class CipherWebRunner: NSObject, WKNavigationDelegate {
             return (ok, nil)
         } catch {
             isScriptLoaded = false
-            return (false, formatJsError(error))
+            return (false, error.localizedDescription)
         }
     }
 
@@ -366,7 +358,7 @@ private final class CipherWebRunner: NSObject, WKNavigationDelegate {
             }
             return (nil, "empty-res")
         } catch {
-            return (nil, formatJsError(error))
+            return (nil, error.localizedDescription)
         }
     }
 
@@ -379,16 +371,8 @@ private final class CipherWebRunner: NSObject, WKNavigationDelegate {
             }
             return (nil, "empty-res")
         } catch {
-            return (nil, formatJsError(error))
+            return (nil, error.localizedDescription)
         }
-    }
-
-    private func formatJsError(_ error: Error) -> String {
-        let ns = error as NSError
-        if let msg = ns.userInfo["WKJavaScriptExceptionMessage"] as? String, !msg.isEmpty {
-            return msg
-        }
-        return error.localizedDescription
     }
 
     private func jsonStringLiteral(_ value: String) -> String? {
