@@ -112,7 +112,10 @@ enum InnertubeParser {
 
         var songs: [Song] = []
         for row in collectRenderers(root, named: "musicResponsiveListItemRenderer") {
-            if let song = parseResponsiveSong(row) {
+            if var song = parseResponsiveSong(row) {
+                if song.thumbnailUrl == nil || song.thumbnailUrl?.isEmpty == true {
+                    song.thumbnailUrl = thumb
+                }
                 songs.append(song)
             }
         }

@@ -11,9 +11,51 @@ struct LibraryView: View {
     @State private var libraryPage: LibraryPage?
     @State private var isLoading = false
 
+    private var combinedLikes: [Song] {
+        let remote = libraryPage?.likedSongs ?? []
+        var seen = Set(repo.likedSongs.map(\.videoId))
+        return repo.likedSongs + remote.filter { seen.insert($0.videoId).inserted }
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
+                NavigationLink {
+                    LikedSongsDetailView(remoteSongs: libraryPage?.likedSongs ?? [])
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            LinearGradient(
+                                colors: [BitChordColors.accent, Color(red: 0.55, green: 0.12, blue: 0.35)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            Image(systemName: "heart.fill")
+                                .font(.system(size: 20))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: 52, height: 52)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Liked Songs")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                            Text("\(combinedLikes.count) songs")
+                                .font(.system(size: 13))
+                                .foregroundStyle(BitChordColors.secondaryText)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    .padding(14)
+                    .background(BitChordColors.cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+
                 Button {
                     showSpotifyImport = true
                 } label: {
@@ -88,30 +130,6 @@ struct LibraryView: View {
                     }
                 }
 
-                let combinedLikes: [Song] = {
-                    let remote = libraryPage?.likedSongs ?? []
-                    var seen = Set(repo.likedSongs.map(\.videoId))
-                    return repo.likedSongs + remote.filter { seen.insert($0.videoId).inserted }
-                }()
-                if !combinedLikes.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Liked Music")
-                            .font(.system(size: 20, weight: .bold))
-                            .padding(.horizontal, 16)
-                        ForEach(combinedLikes) { song in
-                            SongRowView(
-                                song: song,
-                                isPlaying: player.currentSong?.videoId == song.videoId,
-                                onTap: { player.playSong(song, in: combinedLikes) },
-                                onPlayNext: { player.playNext(song) },
-                                onAddToQueue: { player.addToQueue(song) },
-                                onDownload: { Task { await downloads.download(song) } }
-                            )
-                            .padding(.horizontal, 16)
-                        }
-                    }
-                }
-
                 if !repo.isSignedIn {
                     VStack(spacing: 14) {
                         Image(systemName: "person.crop.circle.badge.plus")
@@ -154,25 +172,6 @@ struct LibraryView: View {
                             }
                         }
                     }
-
-                    if !page.likedSongs.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Liked Music")
-                                .font(.system(size: 20, weight: .bold))
-                                .padding(.horizontal, 16)
-                            ForEach(page.likedSongs) { song in
-                                SongRowView(
-                                    song: song,
-                                    isPlaying: player.currentSong?.videoId == song.videoId,
-                                    onTap: { player.playSong(song, in: page.likedSongs) },
-                                    onPlayNext: { player.playNext(song) },
-                                    onAddToQueue: { player.addToQueue(song) },
-                                    onDownload: { Task { await downloads.download(song) } }
-                                )
-                                .padding(.horizontal, 16)
-                            }
-                        }
-                    }
                 }
             }
             .padding(.bottom, player.currentSong == nil ? 24 : 96)
@@ -201,6 +200,89 @@ struct LibraryView: View {
         isLoading = true
         libraryPage = try? await repo.fetchLibrary()
         isLoading = false
+    }
+}
+
+private struct LikedSongsDetailView: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var repo: YtMusicRepository
+    @EnvironmentObject private var downloads: DownloadManager
+    let remoteSongs: [Song]
+
+    private var songs: [Song] {
+        var seen = Set(repo.likedSongs.map(\.videoId))
+        return repo.likedSongs + remoteSongs.filter { seen.insert($0.videoId).inserted }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if songs.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "heart")
+                            .font(.system(size: 38))
+                            .foregroundStyle(.white.opacity(0.4))
+                        Text("No Liked Songs Yet")
+                            .font(.headline)
+                        Text("Tap the heart on any song in Now Playing to save it here.")
+                            .font(.subheadline)
+                            .foregroundStyle(BitChordColors.secondaryText)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 280)
+                    .padding(.horizontal, 24)
+                } else {
+                    HStack(spacing: 12) {
+                        Button {
+                            if let first = songs.first {
+                                player.playSong(first, in: songs, sourceTitle: "Liked Songs")
+                            }
+                        } label: {
+                            Label("Play", systemImage: "play.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(BitChordColors.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let shuffled = songs.shuffled()
+                            if let first = shuffled.first {
+                                player.shuffleEnabled = true
+                                player.playSong(first, in: shuffled, sourceTitle: "Liked Songs")
+                            }
+                        } label: {
+                            Label("Shuffle", systemImage: "shuffle")
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+
+                    ForEach(songs) { song in
+                        SongRowView(
+                            song: song,
+                            isPlaying: player.currentSong?.videoId == song.videoId,
+                            onTap: { player.playSong(song, in: songs, sourceTitle: "Liked Songs") },
+                            onPlayNext: { player.playNext(song) },
+                            onAddToQueue: { player.addToQueue(song) },
+                            onDownload: { Task { await downloads.download(song) } }
+                        )
+                        .padding(.horizontal, 16)
+                    }
+                }
+            }
+            .padding(.bottom, player.currentSong == nil ? 24 : 96)
+        }
+        .background(BitChordColors.surface.ignoresSafeArea())
+        .navigationTitle("Liked Songs")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

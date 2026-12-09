@@ -43,7 +43,7 @@ struct Song: Identifiable, Hashable, Codable, Sendable {
     let videoId: String
     let title: String
     let artist: String
-    let thumbnailUrl: String?
+    var thumbnailUrl: String?
     var durationText: String? = nil
     var artistId: String? = nil
     var artists: [ArtistRef] = []
@@ -73,7 +73,13 @@ struct Song: Identifiable, Hashable, Codable, Sendable {
     var isUnresolvedSpotify: Bool { isMatchPending || isMatchMissing }
 
     func artworkAt(_ px: Int) -> String? {
-        thumbnailUrl?.artworkAt(px)
+        if let url = thumbnailUrl, !url.isEmpty {
+            return url.artworkAt(px)
+        }
+        if !videoId.isEmpty && !isUnresolvedSpotify {
+            return "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
+        }
+        return nil
     }
 
     var durationMillis: Int64 {
@@ -110,6 +116,9 @@ extension String {
 
     func artworkAt(_ px: Int) -> String? {
         var result = self
+        if result.hasPrefix("//") {
+            result = "https:" + result
+        }
         if let regex = try? NSRegularExpression(pattern: #"w\d+-h\d+"#) {
             let range = NSRange(result.startIndex..., in: result)
             result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "w\(px)-h\(px)")
