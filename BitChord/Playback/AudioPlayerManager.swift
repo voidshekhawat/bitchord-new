@@ -109,10 +109,23 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func seek(toMs ms: Int64) {
-        let cmTime = CMTime(value: ms, timescale: 1000)
-        player?.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
-        currentTimeMs = ms
+        let clamped = max(0, ms)
+        let cmTime = CMTime(value: clamped, timescale: 1000)
+        let tol = CMTime(seconds: 0.25, preferredTimescale: 1000)
+        currentTimeMs = clamped
         updateNowPlayingInfo()
+        player?.seek(to: cmTime, toleranceBefore: tol, toleranceAfter: tol) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, finished else { return }
+                if let secs = self.player?.currentTime().seconds, secs.isFinite && secs >= 0 {
+                    self.currentTimeMs = Int64(secs * 1000)
+                }
+                if self.isPlaying && self.player?.timeControlStatus == .paused {
+                    self.player?.play()
+                }
+                self.updateNowPlayingInfo()
+            }
+        }
     }
 
     func skipNext() {

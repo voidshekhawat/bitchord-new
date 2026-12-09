@@ -127,8 +127,10 @@ struct NowPlayingView: View {
                 value: Binding(
                     get: { clampedProgress },
                     set: { newVal in
-                        if isDraggingScrubber {
-                            dragProgress = min(1.0, max(0.0, newVal))
+                        let clamped = min(1.0, max(0.0, newVal))
+                        dragProgress = clamped
+                        if !isDraggingScrubber {
+                            player.seek(toMs: Int64(clamped * total))
                         }
                     }
                 ),
@@ -138,12 +140,19 @@ struct NowPlayingView: View {
                         dragProgress = clampedProgress
                         isDraggingScrubber = true
                     } else {
-                        player.seek(toMs: Int64(dragProgress * total))
                         isDraggingScrubber = false
+                        player.seek(toMs: Int64(dragProgress * total))
                     }
                 }
             )
             .tint(.white)
+            .task(id: dragProgress) {
+                guard isDraggingScrubber else { return }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if !Task.isCancelled {
+                    isDraggingScrubber = false
+                }
+            }
 
             HStack {
                 Text(formatMs(Int64(current)))
