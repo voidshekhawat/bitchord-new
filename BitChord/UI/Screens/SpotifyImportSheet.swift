@@ -1,4 +1,6 @@
 import SwiftUI
+import Security
+import WebKit
 
 struct ImportedPlaylist: Identifiable, Codable, Hashable, Sendable {
     var id: String
@@ -118,7 +120,8 @@ struct SpotifyImportSheet: View {
             var matched: [Song] = []
             for (idx, t) in tracks.enumerated() {
                 statusText = "Matching \(idx + 1)/\(tracks.count): \(t.title)"
-                if let res = try? await repo.search(query: "\(t.title) \(t.artist)", filter: .songs) {
+                let q = t.artist.isEmpty ? t.title : "\(t.title) \(t.artist)"
+                if let res = try? await repo.search(query: q, filter: .songs) {
                     for row in res.rows {
                         if case .track(let s) = row {
                             matched.append(s)
@@ -146,35 +149,103 @@ struct SpotifyImportSheet: View {
 
             dismiss()
         } catch {
-            errorText = error.localizedDescription
+            let nsErr = error as NSError
+            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorSecureConnectionFailed {
+                errorText = "Secure connection to Spotify failed (\(error.localizedDescription)). Check if a VPN, Private Relay, or network filter is blocking open.spotify.com."
+            } else {
+                errorText = error.localizedDescription
+            }
         }
     }
 
     private func extractPlaylistId(from raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("spotify:playlist:") {
-            return String(trimmed.dropFirst("spotify:playlist:".count))
+            let id = String(trimmed.dropFirst("spotify:playlist:".count))
+                .split(separator: "?").first.map(String.init) ?? ""
+            return id.isEmpty ? nil : id
         }
-        guard let url = URL(string: trimmed),
+        let normalized = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        guard let url = URL(string: normalized),
               let idx = url.pathComponents.firstIndex(of: "playlist"),
               idx + 1 < url.pathComponents.count else { return nil }
-        return url.pathComponents[idx + 1]
+        let id = url.pathComponents[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty ? nil : id
     }
 
     private func fetchSpotifyTracks(playlistId: String) async throws -> (String, [(title: String, artist: String)]) {
-        let url = URL(string: "https://open.spotify.com/embed/playlist/\(playlistId)")!
+        let embedUrl = URL(string: "https://open.spotify.com/embed/playlist/\(playlistId)")!
+        var lastError: Error?
+
+        // Tier 1: Ephemeral URLSession (no HTTP/3, fresh TLS session)
+        do {
+            let html = try await fetchHTML(url: embedUrl, pinTLS12: false)
+            return try parseNextDataHTML(html)
+        } catch {
+            lastError = error
+        }
+
+        // Tier 2: Ephemeral URLSession pinned to TLS 1.2 (avoids TLS 1.3 handshake issues on some networks)
+        do {
+            let html = try await fetchHTML(url: embedUrl, pinTLS12: true)
+            return try parseNextDataHTML(html)
+        } catch {
+            lastError = error
+        }
+
+        // Tier 3: WKWebView fallback (uses WebKit's browser network stack & JS DOM)
+        do {
+            let loader = SpotifyWebLoader()
+            let payload = try await loader.loadEmbedData(playlistId: playlistId)
+            return try parseWebLoaderPayload(payload)
+        } catch {
+            throw lastError ?? error
+        }
+    }
+
+    private func fetchHTML(url: URL, pinTLS12: Bool) async throws -> String {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldUsePipelining = false
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 25
+        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        if pinTLS12 {
+            config.tlsMaximumSupportedProtocolVersion = .TLSv12
+        }
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
         var req = URLRequest(url: url)
         req.assumesHTTP3Capable = false
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await URLSession.shared.data(for: req)
-        guard let html = String(data: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
 
+        let (data, response) = try await session.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "SpotifyImport", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "Spotify returned HTTP \(http.statusCode)."
+            ])
+        }
+        guard let html = String(data: data, encoding: .utf8) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return html
+    }
+
+    private func parseNextDataHTML(_ html: String) throws -> (String, [(title: String, artist: String)]) {
         let marker = "<script id=\"__NEXT_DATA__\" type=\"application/json\">"
         guard let startRange = html.range(of: marker),
               let endRange = html.range(of: "</script>", range: startRange.upperBound..<html.endIndex) else {
-            throw NSError(domain: "SpotifyImport", code: -1, userInfo: [NSLocalizedDescriptionKey: "Could not read playlist metadata from Spotify."])
+            throw NSError(domain: "SpotifyImport", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: "Could not read playlist metadata from Spotify."
+            ])
         }
         let jsonStr = String(html[startRange.upperBound..<endRange.lowerBound])
+        return try parseNextDataJSON(jsonStr)
+    }
+
+    private func parseNextDataJSON(_ jsonStr: String) throws -> (String, [(title: String, artist: String)]) {
         guard let jsonData = jsonStr.data(using: .utf8),
               let root = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
               let props = root["props"] as? [String: Any],
@@ -182,16 +253,143 @@ struct SpotifyImportSheet: View {
               let state = pageProps["state"] as? [String: Any],
               let dataObj = state["data"] as? [String: Any],
               let entity = dataObj["entity"] as? [String: Any] else {
-            throw NSError(domain: "SpotifyImport", code: -2, userInfo: [NSLocalizedDescriptionKey: "Unexpected Spotify response format."])
+            throw NSError(domain: "SpotifyImport", code: -2, userInfo: [
+                NSLocalizedDescriptionKey: "Unexpected Spotify response format."
+            ])
         }
 
         let title = (entity["name"] as? String) ?? "Spotify Playlist"
         let trackList = entity["trackList"] as? [[String: Any]] ?? []
         let tracks = trackList.compactMap { item -> (String, String)? in
-            guard let t = item["title"] as? String else { return nil }
+            guard let t = item["title"] as? String, !t.isEmpty else { return nil }
             let a = (item["subtitle"] as? String) ?? ""
             return (t, a)
         }
         return (title, tracks)
+    }
+
+    private func parseWebLoaderPayload(_ payload: String) throws -> (String, [(title: String, artist: String)]) {
+        guard let data = payload.data(using: .utf8),
+              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let kind = obj["kind"] as? String else {
+            throw NSError(domain: "SpotifyImport", code: -3, userInfo: [
+                NSLocalizedDescriptionKey: "Could not parse Spotify playlist page."
+            ])
+        }
+
+        if kind == "next_data", let raw = obj["raw"] as? String {
+            return try parseNextDataJSON(raw)
+        }
+
+        let title = (obj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Spotify Playlist"
+        let rawTracks = obj["tracks"] as? [[String: Any]] ?? []
+        let tracks = rawTracks.compactMap { item -> (String, String)? in
+            guard let t = item["title"] as? String, !t.isEmpty else { return nil }
+            let a = (item["subtitle"] as? String) ?? ""
+            return (t, a)
+        }
+        return (title, tracks)
+    }
+}
+
+@MainActor
+private final class SpotifyWebLoader: NSObject, WKNavigationDelegate {
+    private var webView: WKWebView?
+    private var continuation: CheckedContinuation<String, Error>?
+    private var timeoutTask: Task<Void, Never>?
+
+    func loadEmbedData(playlistId: String) async throws -> String {
+        guard let url = URL(string: "https://open.spotify.com/embed/playlist/\(playlistId)") else {
+            throw URLError(.badURL)
+        }
+
+        return try await withCheckedThrowingContinuation { cont in
+            self.continuation = cont
+
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+            wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+            wv.navigationDelegate = self
+            self.webView = wv
+
+            self.timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 18_000_000_000)
+                self?.finish(with: .failure(URLError(.timedOut)))
+            }
+
+            wv.load(URLRequest(url: url))
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self, self.continuation != nil else { return }
+
+            let js = """
+            (() => {
+              const next = document.getElementById('__NEXT_DATA__');
+              if (next && next.textContent) {
+                return JSON.stringify({ kind: 'next_data', raw: next.textContent });
+              }
+              const titleEl = document.querySelector('h1, [data-testid="entityTitle"]');
+              const title = titleEl ? titleEl.textContent.trim() : document.title.replace(/ \\| Spotify.*/i, '').trim();
+              const rows = Array.from(document.querySelectorAll('[data-testid="tracklist-row"], li'));
+              const tracks = [];
+              for (const r of rows) {
+                const links = r.querySelectorAll('a[href*="/track/"]');
+                let t = '';
+                let a = '';
+                if (links.length > 0) {
+                  t = links[0].textContent.trim();
+                  const artistLinks = r.querySelectorAll('a[href*="/artist/"]');
+                  a = Array.from(artistLinks).map(x => x.textContent.trim()).filter(Boolean).join(', ');
+                } else {
+                  const h3 = r.querySelector('h3, h4');
+                  if (h3) t = h3.textContent.trim();
+                  const p = r.querySelector('p, span');
+                  if (p) a = p.textContent.trim();
+                }
+                if (t) tracks.push({ title: t, subtitle: a });
+              }
+              return JSON.stringify({ kind: 'dom', title, tracks });
+            })()
+            """
+
+            webView.evaluateJavaScript(js) { [weak self] result, error in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let str = result as? String {
+                        self.finish(with: .success(str))
+                    } else {
+                        self.finish(with: .failure(error ?? URLError(.cannotParseResponse)))
+                    }
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        finish(with: .failure(error))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        finish(with: .failure(error))
+    }
+
+    private func finish(with result: Result<String, Error>) {
+        guard let cont = continuation else { return }
+        continuation = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView = nil
+        cont.resume(with: result)
     }
 }
