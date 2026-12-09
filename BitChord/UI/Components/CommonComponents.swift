@@ -88,8 +88,6 @@ struct SongRowView: View {
     var onAddToQueue: (() -> Void)? = nil
     var onDownload: (() -> Void)? = nil
 
-    @ObservedObject private var repo = YtMusicRepository.shared
-    @ObservedObject private var downloads = DownloadManager.shared
     @State private var swipeOffset: CGFloat = 0
     @State private var didTriggerSwipeHaptic = false
     @State private var navBrowseTarget: NavTarget?
@@ -150,113 +148,116 @@ struct SongRowView: View {
     }
 
     private var rowContent: some View {
-        Button(action: onTap) {
-            HStack(spacing: 12) {
-                ArtworkImage(urlString: song.artworkAt(ArtSize.row), cornerRadius: 8, size: 52)
-                    .overlay {
-                        if isPlaying {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(.black.opacity(0.45))
-                            Image(systemName: "waveform")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(BitChordColors.accent)
+        HStack(spacing: 12) {
+            Button(action: onTap) {
+                HStack(spacing: 12) {
+                    ArtworkImage(urlString: song.artworkAt(ArtSize.row), cornerRadius: 8, size: 52)
+                        .overlay {
+                            if isPlaying {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(.black.opacity(0.45))
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(BitChordColors.accent)
+                            }
                         }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(song.title)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(isPlaying ? BitChordColors.accent : .white)
+                            .lineLimit(1)
+
+                        Text(song.artist)
+                            .font(.system(size: 13))
+                            .foregroundStyle(BitChordColors.secondaryText)
+                            .lineLimit(1)
                     }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(song.title)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(isPlaying ? BitChordColors.accent : .white)
-                        .lineLimit(1)
+                    Spacer(minLength: 8)
 
-                    Text(song.artist)
-                        .font(.system(size: 13))
-                        .foregroundStyle(BitChordColors.secondaryText)
-                        .lineLimit(1)
+                    if let duration = song.durationText, !duration.isEmpty {
+                        Text(duration)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
                 }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
-                Spacer(minLength: 8)
-
-                if let duration = song.durationText, !duration.isEmpty {
-                    Text(duration)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.45))
-                }
-
-                Menu {
-                    Button {
-                        if let onPlayNext {
-                            onPlayNext()
-                        } else {
-                            AudioPlayerManager.shared.playNext(song)
-                        }
-                    } label: {
-                        Label("Play Next", systemImage: "text.insert")
-                    }
-
-                    Button {
-                        if let onAddToQueue {
-                            onAddToQueue()
-                        } else {
-                            AudioPlayerManager.shared.addToQueue(song)
-                        }
-                    } label: {
-                        Label("Add to Queue", systemImage: "text.append")
-                    }
-
-                    let isLiked = repo.likedVideoIds.contains(song.videoId)
-                    Button {
-                        Task { await repo.toggleLike(song: song) }
-                    } label: {
-                        Label(isLiked ? "Remove from Liked" : "Like Song", systemImage: isLiked ? "heart.slash" : "heart")
-                    }
-
-                    let isDownloaded = downloads.isDownloaded(song.videoId)
-                    Button {
-                        if isDownloaded {
-                            downloads.remove(song.videoId)
-                        } else if let onDownload {
-                            onDownload()
-                        } else {
-                            Task { await downloads.download(song) }
-                        }
-                    } label: {
-                        Label(isDownloaded ? "Remove Download" : "Download", systemImage: isDownloaded ? "trash" : "arrow.down.circle")
-                    }
-
-                    if let albumId = song.albumId, !albumId.isEmpty {
-                        Button {
-                            navBrowseTarget = NavTarget(id: albumId, title: song.albumName ?? "Album")
-                        } label: {
-                            Label("Go to Album", systemImage: "square.stack")
-                        }
-                    }
-
-                    if let artistId = song.artistId, !artistId.isEmpty {
-                        Button {
-                            navBrowseTarget = NavTarget(id: artistId, title: song.artist)
-                        } label: {
-                            Label("Go to Artist", systemImage: "person.wave.2")
-                        }
-                    }
-
-                    if let shareUrl = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
-                        ShareLink(item: shareUrl) {
-                            Label("Share Song", systemImage: "square.and.arrow.up")
-                        }
+            Menu {
+                Button {
+                    if let onPlayNext {
+                        onPlayNext()
+                    } else {
+                        AudioPlayerManager.shared.playNext(song)
                     }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.65))
-                        .frame(width: 32, height: 32)
+                    Label("Play Next", systemImage: "text.insert")
                 }
+
+                Button {
+                    if let onAddToQueue {
+                        onAddToQueue()
+                    } else {
+                        AudioPlayerManager.shared.addToQueue(song)
+                    }
+                } label: {
+                    Label("Add to Queue", systemImage: "text.append")
+                }
+
+                Button {
+                    Task { await YtMusicRepository.shared.toggleLike(song: song) }
+                } label: {
+                    let isLiked = YtMusicRepository.shared.likedVideoIds.contains(song.videoId)
+                    Label(isLiked ? "Remove from Liked" : "Like Song", systemImage: isLiked ? "heart.slash" : "heart")
+                }
+
+                Button {
+                    if DownloadManager.shared.isDownloaded(song.videoId) {
+                        DownloadManager.shared.remove(song.videoId)
+                    } else if let onDownload {
+                        onDownload()
+                    } else {
+                        Task { await DownloadManager.shared.download(song) }
+                    }
+                } label: {
+                    let isDownloaded = DownloadManager.shared.isDownloaded(song.videoId)
+                    Label(isDownloaded ? "Remove Download" : "Download", systemImage: isDownloaded ? "trash" : "arrow.down.circle")
+                }
+
+                if let albumId = song.albumId, !albumId.isEmpty {
+                    Button {
+                        navBrowseTarget = NavTarget(id: albumId, title: song.albumName ?? "Album")
+                    } label: {
+                        Label("Go to Album", systemImage: "square.stack")
+                    }
+                }
+
+                if let artistId = song.artistId, !artistId.isEmpty {
+                    Button {
+                        navBrowseTarget = NavTarget(id: artistId, title: song.artist)
+                    } label: {
+                        Label("Go to Artist", systemImage: "person.wave.2")
+                    }
+                }
+
+                if let shareUrl = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
+                    ShareLink(item: shareUrl) {
+                        Label("Share Song", systemImage: "square.and.arrow.up")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-            .background(BitChordColors.surface)
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 6)
+        .background(BitChordColors.surface)
     }
 }
 

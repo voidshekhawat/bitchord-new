@@ -8,6 +8,7 @@ final class TtmlParser: NSObject, XMLParserDelegate {
     private var currentWords: [LyricWord] = []
     private var currentBgWords: [LyricWord] = []
     private var currentTextBuffer = ""
+    private var pendingSpace = false
     private var inP = false
     private var inSpan = false
     private var inBgSpan = false
@@ -33,13 +34,17 @@ final class TtmlParser: NSObject, XMLParserDelegate {
             currentWords = []
             currentBgWords = []
             currentTextBuffer = ""
+            pendingSpace = false
         } else if local == "span", inP {
             if attributeDict["ttm:role"] == "x-bg" {
                 inBgSpan = true
+                currentTextBuffer = ""
             } else {
+                let hadInterSpanSpace = currentTextBuffer.contains(where: { $0.isWhitespace })
                 inSpan = true
                 spanBeginMs = Self.parseTime(attributeDict["begin"]) ?? currentPBeginMs
                 spanEndMs = Self.parseTime(attributeDict["end"]) ?? currentPEndMs ?? spanBeginMs
+                pendingSpace = hadInterSpanSpace
                 currentTextBuffer = ""
             }
         }
@@ -53,16 +58,19 @@ final class TtmlParser: NSObject, XMLParserDelegate {
         let local = elementName.split(separator: ":").last.map(String.init) ?? elementName
         if local == "span", inP {
             if inSpan {
-                let word = LyricWord(startMs: spanBeginMs, endMs: max(spanBeginMs, spanEndMs), text: currentTextBuffer)
+                let prefix = pendingSpace ? " " : ""
+                let word = LyricWord(startMs: spanBeginMs, endMs: max(spanBeginMs, spanEndMs), text: prefix + currentTextBuffer)
                 if inBgSpan {
                     currentBgWords.append(word)
                 } else {
                     currentWords.append(word)
                 }
                 inSpan = false
+                pendingSpace = false
                 currentTextBuffer = ""
             } else if inBgSpan {
                 inBgSpan = false
+                currentTextBuffer = ""
             }
         } else if local == "p", inP {
             inP = false

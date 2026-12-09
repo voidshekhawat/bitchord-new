@@ -21,7 +21,7 @@ struct SyncedLyricsView: View {
                 let hasSynced = result.lines.contains { $0.timeMs > 0 }
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: hasSynced ? 20 : 14) {
+                        LazyVStack(alignment: .leading, spacing: hasSynced ? 18 : 14) {
                             ForEach(Array(result.lines.enumerated()), id: \.offset) { idx, line in
                                 let active = hasSynced ? (activeIndex == idx) : true
                                 Button {
@@ -29,29 +29,27 @@ struct SyncedLyricsView: View {
                                 } label: {
                                     VStack(alignment: line.alignment == .trailing ? .trailing : .leading, spacing: 5) {
                                         Text(cleanLyricText(line.flattened()))
-                                            .font(.system(
-                                                size: hasSynced ? (active ? 24 : 20) : 18,
-                                                weight: hasSynced ? (active ? .bold : .semibold) : .medium
-                                            ))
-                                            .foregroundStyle(active ? .white : .white.opacity(0.38))
+                                            .font(.system(size: hasSynced ? 22 : 18, weight: hasSynced ? .bold : .medium))
+                                            .foregroundStyle(.white)
+                                            .opacity(active ? 1.0 : 0.36)
                                             .lineSpacing(4)
                                             .multilineTextAlignment(line.alignment == .trailing ? .trailing : .leading)
                                         if let bg = line.background {
                                             Text(cleanLyricText(bg.flattened()))
                                                 .font(.system(size: 15, weight: .medium))
-                                                .foregroundStyle(active ? .white.opacity(0.72) : .white.opacity(0.28))
+                                                .foregroundStyle(.white)
+                                                .opacity(active ? 0.72 : 0.26)
                                                 .multilineTextAlignment(line.alignment == .trailing ? .trailing : .leading)
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: line.alignment == .trailing ? .trailing : .leading)
-                                    .scaleEffect(hasSynced ? (active ? 1.0 : 0.96) : 1.0, anchor: line.alignment == .trailing ? .trailing : .leading)
                                     .animation(.easeOut(duration: 0.2), value: activeIndex)
                                 }
                                 .buttonStyle(.plain)
                                 .id(idx)
                             }
                         }
-                        .padding(.vertical, hasSynced ? 96 : 20)
+                        .padding(.vertical, hasSynced ? 88 : 20)
                     }
                     .mask(
                         LinearGradient(
@@ -66,13 +64,13 @@ struct SyncedLyricsView: View {
                         )
                     )
                     .onChange(of: player.currentTimeMs) { _, _ in
-                        guard hasSynced else { return }
+                        guard hasSynced, player.isPlaying else { return }
                         let now = player.currentTimeMs + offsetMs
                         let nextIdx = result.lines.indices.last { result.lines[$0].timeMs <= now }
                         if nextIdx != activeIndex {
                             activeIndex = nextIdx
                             if let nextIdx {
-                                withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+                                withAnimation(.easeOut(duration: 0.28)) {
                                     proxy.scrollTo(nextIdx, anchor: .center)
                                 }
                             }

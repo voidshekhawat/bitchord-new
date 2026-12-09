@@ -19,7 +19,11 @@ struct BackgroundLyricLine: Hashable, Codable, Sendable {
 
     func flattened() -> String {
         if words.isEmpty { return text }
-        return words.map(\.text).joined()
+        let joined = words.map(\.text).joined()
+        if !joined.contains(where: { $0.isWhitespace }) && words.count > 1 {
+            return words.map(\.text).joined(separator: " ")
+        }
+        return joined
     }
 }
 
@@ -36,7 +40,11 @@ struct LyricLine: Identifiable, Hashable, Codable, Sendable {
 
     func flattened() -> String {
         if words.isEmpty { return text }
-        return words.map(\.text).joined()
+        let joined = words.map(\.text).joined()
+        if !joined.contains(where: { $0.isWhitespace }) && words.count > 1 {
+            return words.map(\.text).joined(separator: " ")
+        }
+        return joined
     }
 }
 
