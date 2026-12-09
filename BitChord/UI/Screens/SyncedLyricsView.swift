@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SyncedLyricsView: View {
     @EnvironmentObject private var player: AudioPlayerManager
+    @ObservedObject private var progress = PlaybackProgress.shared
 
     let song: Song
     @State private var result: LyricsResult?
@@ -63,9 +64,9 @@ struct SyncedLyricsView: View {
                             endPoint: .bottom
                         )
                     )
-                    .onChange(of: player.currentTimeMs) { _, _ in
+                    .onChange(of: progress.currentTimeMs) { _, _ in
                         guard hasSynced, player.isPlaying else { return }
-                        let now = player.currentTimeMs + offsetMs
+                        let now = progress.currentTimeMs + offsetMs
                         let nextIdx = result.lines.indices.last { result.lines[$0].timeMs <= now }
                         if nextIdx != activeIndex {
                             activeIndex = nextIdx

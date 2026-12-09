@@ -10,8 +10,6 @@ struct NowPlayingView: View {
     @State private var showQueue = false
     @State private var showEq = false
     @State private var showStats = false
-    @State private var isDraggingScrubber = false
-    @State private var dragProgress: Double = 0
 
     var body: some View {
         ZStack {
@@ -37,7 +35,7 @@ struct NowPlayingView: View {
                             .multilineTextAlignment(.center)
                     }
                     titleAndLikeRow(song)
-                    scrubberSection
+                    ScrubberSectionView()
                     transportControls
                     bottomBar(song)
                 }
@@ -118,43 +116,7 @@ struct NowPlayingView: View {
         }
     }
 
-    private var scrubberSection: some View {
-        let total = max(1.0, Double(player.durationMs))
-        let current = isDraggingScrubber ? dragProgress * total : Double(player.currentTimeMs)
-        let clampedProgress = min(1.0, max(0.0, current / total))
-        return VStack(spacing: 6) {
-            Slider(
-                value: Binding(
-                    get: { clampedProgress },
-                    set: { newVal in
-                        dragProgress = min(1.0, max(0.0, newVal))
-                    }
-                ),
-                in: 0...1,
-                onEditingChanged: { editing in
-                    if editing {
-                        dragProgress = clampedProgress
-                        isDraggingScrubber = true
-                    } else {
-                        isDraggingScrubber = false
-                        player.seek(toMs: Int64(dragProgress * total))
-                    }
-                }
-            )
-            .tint(.white)
-            .onChange(of: player.currentSong?.videoId) { _, _ in
-                isDraggingScrubber = false
-            }
 
-            HStack {
-                Text(formatMs(Int64(current)))
-                Spacer()
-                Text("-\(formatMs(max(0, Int64(total - current))))")
-            }
-            .font(.system(size: 12, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.6))
-        }
-    }
 
     private var transportControls: some View {
         HStack(spacing: 42) {
@@ -225,8 +187,102 @@ struct NowPlayingView: View {
         .padding(.top, 4)
     }
 
+}
+
+private struct ScrubberSectionView: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @ObservedObject private var progress = PlaybackProgress.shared
+
+    @State private var isDragging = false
+    @State private var dragProgress: Double = 0
+
+    var body: some View {
+        let total = max(1.0, Double(progress.durationMs))
+        let current = isDragging ? dragProgress * total : Double(progress.currentTimeMs)
+        let clamped = min(1.0, max(0.0, current / total))
+
+        VStack(spacing: 6) {
+            ScrubberSlider(
+                value: clamped,
+                onDragChanged: { val in
+                    isDragging = true
+                    dragProgress = val
+                },
+                onDragEnded: { val in
+                    isDragging = false
+                    player.seek(toMs: Int64(val * total))
+                }
+            )
+            .frame(height: 28)
+            .onChange(of: player.currentSong?.videoId) { _, _ in
+                isDragging = false
+            }
+
+            HStack {
+                Text(formatMs(Int64(current)))
+                Spacer()
+                Text("-\(formatMs(max(0, Int64(total - current))))")
+            }
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.6))
+        }
+    }
+
     private func formatMs(_ ms: Int64) -> String {
         let sec = max(0, ms / 1000)
         return String(format: "%d:%02d", sec / 60, sec % 60)
+    }
+}
+
+private struct ScrubberSlider: UIViewRepresentable {
+    var value: Double
+    var onDragChanged: (Double) -> Void
+    var onDragEnded: (Double) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onDragChanged: onDragChanged, onDragEnded: onDragEnded)
+    }
+
+    func makeUIView(context: Context) -> UISlider {
+        let slider = UISlider()
+        slider.minimumValue = 0
+        slider.maximumValue = 1
+        slider.minimumTrackTintColor = .white
+        slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.24)
+        slider.thumbTintColor = .white
+        slider.isContinuous = true
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.ended(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        return slider
+    }
+
+    func updateUIView(_ uiView: UISlider, context: Context) {
+        context.coordinator.onDragChanged = onDragChanged
+        context.coordinator.onDragEnded = onDragEnded
+        if !uiView.isTracking {
+            uiView.value = Float(value)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var onDragChanged: (Double) -> Void
+        var onDragEnded: (Double) -> Void
+
+        init(onDragChanged: @escaping (Double) -> Void, onDragEnded: @escaping (Double) -> Void) {
+            self.onDragChanged = onDragChanged
+            self.onDragEnded = onDragEnded
+        }
+
+        @objc func changed(_ sender: UISlider) {
+            if sender.isTracking {
+                onDragChanged(Double(sender.value))
+            } else {
+                onDragEnded(Double(sender.value))
+            }
+        }
+
+        @objc func ended(_ sender: UISlider) {
+            onDragEnded(Double(sender.value))
+        }
     }
 }

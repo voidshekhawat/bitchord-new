@@ -8,6 +8,13 @@ enum RepeatMode: String, CaseIterable, Sendable {
 }
 
 @MainActor
+final class PlaybackProgress: ObservableObject {
+    static let shared = PlaybackProgress()
+    @Published var currentTimeMs: Int64 = 0
+    @Published var durationMs: Int64 = 0
+}
+
+@MainActor
 final class AudioPlayerManager: ObservableObject {
     static let shared = AudioPlayerManager()
 
@@ -15,8 +22,16 @@ final class AudioPlayerManager: ObservableObject {
     @Published var currentIndex: Int = -1
     @Published var isPlaying: Bool = false
     @Published var isBuffering: Bool = false
-    @Published var currentTimeMs: Int64 = 0
-    @Published var durationMs: Int64 = 0
+
+    var currentTimeMs: Int64 {
+        get { PlaybackProgress.shared.currentTimeMs }
+        set { PlaybackProgress.shared.currentTimeMs = newValue }
+    }
+
+    var durationMs: Int64 {
+        get { PlaybackProgress.shared.durationMs }
+        set { PlaybackProgress.shared.durationMs = newValue }
+    }
     @Published var repeatMode: RepeatMode = .off
     @Published var shuffleEnabled: Bool = false
     @Published var autoplayEnabled: Bool = true
@@ -114,6 +129,7 @@ final class AudioPlayerManager: ObservableObject {
         let tol = CMTime(seconds: 0.25, preferredTimescale: 1000)
         currentTimeMs = clamped
         updateNowPlayingInfo()
+        player?.currentItem?.cancelPendingSeeks()
         player?.seek(to: cmTime, toleranceBefore: tol, toleranceAfter: tol) { [weak self] finished in
             Task { @MainActor in
                 guard let self, finished else { return }
@@ -227,7 +243,7 @@ final class AudioPlayerManager: ObservableObject {
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if player.timeControlStatus == .playing || player.rate > 0 {
+                if self.isPlaying && player.timeControlStatus != .paused {
                     let secs = time.seconds
                     if secs.isFinite && secs >= 0 {
                         let ms = Int64(secs * 1000)
