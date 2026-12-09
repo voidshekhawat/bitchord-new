@@ -6,7 +6,10 @@ final class YtMusicRepository: ObservableObject {
 
     @Published var likedVideoIds: Set<String> = []
     @Published var likedSongs: [Song] = []
+    @Published var libraryPage: LibraryPage?
+    @Published var isLoadingLibrary: Bool = false
     private let localLikesKey = "bitchord_local_liked_songs_v1"
+    private var unlikedVideoIds: Set<String> = []
     @Published var isSignedIn: Bool = false
     @Published var account: Account?
     @Published var channels: [AccountChannel] = []
@@ -17,6 +20,12 @@ final class YtMusicRepository: ObservableObject {
             self.likedSongs = decoded
             self.likedVideoIds = Set(decoded.map(\.videoId))
         }
+    }
+
+    var combinedLikedSongs: [Song] {
+        let remote = (libraryPage?.likedSongs ?? []).filter { !unlikedVideoIds.contains($0.videoId) }
+        var seen = Set(likedSongs.map(\.videoId))
+        return likedSongs + remote.filter { seen.insert($0.videoId).inserted }
     }
 
     func fetchHome(continuation: String? = nil) async throws -> HomeFeed {
@@ -54,18 +63,51 @@ final class YtMusicRepository: ObservableObject {
     }
 
     func fetchLibrary() async throws -> LibraryPage {
-        async let likedRaw = InnertubeClient.shared.browse(browseId: "FEmusic_liked_videos")
-        async let playlistsRaw = InnertubeClient.shared.browse(browseId: "FEmusic_liked_playlists")
-        async let albumsRaw = InnertubeClient.shared.browse(browseId: "FEmusic_liked_albums")
-        let (likedJson, playlistsJson, albumsJson) = try await (likedRaw, playlistsRaw, albumsRaw)
-        let liked = InnertubeParser.parseDetailPage(likedJson, browseId: "FEmusic_liked_videos").songs
-        for s in liked { likedVideoIds.insert(s.videoId) }
+        async let likedRaw = try? InnertubeClient.shared.browse(browseId: "FEmusic_liked_videos")
+        async let playlistsRaw = try? InnertubeClient.shared.browse(browseId: "FEmusic_liked_playlists")
+        async let albumsRaw = try? InnertubeClient.shared.browse(browseId: "FEmusic_liked_albums")
+        let (likedJson, playlistsJson, albumsJson) = await (likedRaw, playlistsRaw, albumsRaw)
+
+        let liked: [Song]
+        if let likedJson {
+            liked = InnertubeParser.parseDetailPage(likedJson, browseId: "FEmusic_liked_videos").songs
+                .filter { !unlikedVideoIds.contains($0.videoId) }
+            for s in liked { likedVideoIds.insert(s.videoId) }
+        } else {
+            liked = libraryPage?.likedSongs ?? []
+        }
+
         var shelves: [HomeShelf] = []
-        let pShelf = InnertubeParser.parseLibraryPage(playlistsJson).shelves
-        let aShelf = InnertubeParser.parseLibraryPage(albumsJson).shelves
-        if let p = pShelf.first { shelves.append(HomeShelf(title: "Playlists", items: p.items)) }
-        if let a = aShelf.first { shelves.append(HomeShelf(title: "Albums", items: a.items)) }
+        if let playlistsJson,
+           let p = InnertubeParser.parseLibraryPage(playlistsJson).shelves.first,
+           !p.items.isEmpty {
+            shelves.append(HomeShelf(title: "Playlists", items: p.items))
+        } else if let existingPlaylists = libraryPage?.shelves.first(where: { $0.title == "Playlists" }) {
+            shelves.append(existingPlaylists)
+        }
+
+        if let albumsJson,
+           let a = InnertubeParser.parseLibraryPage(albumsJson).shelves.first,
+           !a.items.isEmpty {
+            shelves.append(HomeShelf(title: "Albums", items: a.items))
+        } else if let existingAlbums = libraryPage?.shelves.first(where: { $0.title == "Albums" }) {
+            shelves.append(existingAlbums)
+        }
+
         return LibraryPage(likedSongs: liked, librarySongs: [], shelves: shelves)
+    }
+
+    func loadLibrary(force: Bool = false) async {
+        guard isSignedIn else {
+            libraryPage = nil
+            return
+        }
+        if !force && (isLoadingLibrary || libraryPage != nil) { return }
+        isLoadingLibrary = true
+        defer { isLoadingLibrary = false }
+        if let page = try? await fetchLibrary(), !page.isEmpty {
+            self.libraryPage = page
+        }
     }
 
     func fetchWatchQueue(videoId: String?, playlistId: String? = nil, params: String? = nil) async throws -> [Song] {
@@ -78,7 +120,10 @@ final class YtMusicRepository: ObservableObject {
         if wasLiked {
             likedVideoIds.remove(song.videoId)
             likedSongs.removeAll { $0.videoId == song.videoId }
+            unlikedVideoIds.insert(song.videoId)
+            libraryPage?.likedSongs.removeAll { $0.videoId == song.videoId }
         } else {
+            unlikedVideoIds.remove(song.videoId)
             likedVideoIds.insert(song.videoId)
             likedSongs.removeAll { $0.videoId == song.videoId }
             likedSongs.insert(song, at: 0)
@@ -97,6 +142,7 @@ final class YtMusicRepository: ObservableObject {
         guard signedIn else {
             account = nil
             channels = []
+            libraryPage = nil
             return
         }
         if let menu = try? await InnertubeClient.shared.accountMenu() {

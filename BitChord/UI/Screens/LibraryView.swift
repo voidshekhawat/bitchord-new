@@ -8,20 +8,16 @@ struct LibraryView: View {
 
     @Binding var showSignIn: Bool
     @State private var showSpotifyImport = false
-    @State private var libraryPage: LibraryPage?
-    @State private var isLoading = false
 
-    private var combinedLikes: [Song] {
-        let remote = libraryPage?.likedSongs ?? []
-        var seen = Set(repo.likedSongs.map(\.videoId))
-        return repo.likedSongs + remote.filter { seen.insert($0.videoId).inserted }
+    private var likedCount: Int {
+        repo.combinedLikedSongs.count
     }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 NavigationLink {
-                    LikedSongsDetailView(remoteSongs: libraryPage?.likedSongs ?? [])
+                    LikedSongsDetailView()
                 } label: {
                     HStack(spacing: 12) {
                         ZStack {
@@ -41,7 +37,7 @@ struct LibraryView: View {
                             Text("Liked Songs")
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(.white)
-                            Text("\(combinedLikes.count) songs")
+                            Text("\(likedCount) \(likedCount == 1 ? "song" : "songs")")
                                 .font(.system(size: 13))
                                 .foregroundStyle(BitChordColors.secondaryText)
                         }
@@ -97,7 +93,7 @@ struct LibraryView: View {
                                         Text(imported.title)
                                             .font(.system(size: 15, weight: .semibold))
                                             .foregroundStyle(.white)
-                                        Text("\(imported.songs.count) songs")
+                                        Text("\(imported.songs.count) \(imported.songs.count == 1 ? "song" : "songs")")
                                             .font(.system(size: 13))
                                             .foregroundStyle(BitChordColors.secondaryText)
                                     }
@@ -146,10 +142,10 @@ struct LibraryView: View {
                     }
                     .padding(24)
                     .frame(maxWidth: .infinity)
-                } else if isLoading && libraryPage == nil {
+                } else if repo.isLoadingLibrary && repo.libraryPage == nil {
                     ProgressView("Loading Library…")
                         .frame(maxWidth: .infinity, minHeight: 200)
-                } else if let page = libraryPage {
+                } else if let page = repo.libraryPage {
                     ForEach(page.shelves) { shelf in
                         VStack(alignment: .leading, spacing: 12) {
                             Text(shelf.title)
@@ -162,7 +158,7 @@ struct LibraryView: View {
                                             NavigationLink {
                                                 DetailView(browseId: bid, titleHint: item.title)
                                             } label: {
-                                                ShelfCardView(item: item)
+                                                ShelfCardView(item: item, width: 136)
                                             }
                                             .buttonStyle(.plain)
                                         }
@@ -181,25 +177,17 @@ struct LibraryView: View {
         .sheet(isPresented: $showSpotifyImport) {
             SpotifyImportSheet()
         }
-        .refreshable { await loadLibrary() }
+        .refreshable { await repo.loadLibrary(force: true) }
         .onChange(of: repo.isSignedIn) { _, signedIn in
             if signedIn {
-                Task { await loadLibrary() }
+                Task { await repo.loadLibrary(force: true) }
             } else {
-                libraryPage = nil
+                repo.libraryPage = nil
             }
         }
         .task {
-            if repo.isSignedIn && libraryPage == nil {
-                await loadLibrary()
-            }
+            await repo.loadLibrary()
         }
-    }
-
-    private func loadLibrary() async {
-        isLoading = true
-        libraryPage = try? await repo.fetchLibrary()
-        isLoading = false
     }
 }
 
@@ -207,11 +195,9 @@ private struct LikedSongsDetailView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var repo: YtMusicRepository
     @EnvironmentObject private var downloads: DownloadManager
-    let remoteSongs: [Song]
 
     private var songs: [Song] {
-        var seen = Set(repo.likedSongs.map(\.videoId))
-        return repo.likedSongs + remoteSongs.filter { seen.insert($0.videoId).inserted }
+        repo.combinedLikedSongs
     }
 
     var body: some View {
@@ -287,25 +273,75 @@ private struct LikedSongsDetailView: View {
 }
 
 private struct ImportedPlaylistDetailView: View {
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var downloads: DownloadManager
     let playlist: ImportedPlaylist
 
     var body: some View {
-        List(playlist.songs) { song in
-            SongRowView(
-                song: song,
-                isPlaying: player.currentSong?.videoId == song.videoId,
-                onTap: { player.playSong(song, in: playlist.songs, sourceTitle: playlist.title) },
-                onPlayNext: { player.playNext(song) },
-                onAddToQueue: { player.addToQueue(song) },
-                onDownload: { Task { await downloads.download(song) } }
-            )
-            .listRowBackground(Color.clear)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if !playlist.songs.isEmpty {
+                    HStack(spacing: 12) {
+                        Button {
+                            if let first = playlist.songs.first {
+                                player.playSong(first, in: playlist.songs, sourceTitle: playlist.title)
+                            }
+                        } label: {
+                            Label("Play", systemImage: "play.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(BitChordColors.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let shuffled = playlist.songs.shuffled()
+                            if let first = shuffled.first {
+                                player.shuffleEnabled = true
+                                player.playSong(first, in: shuffled, sourceTitle: playlist.title)
+                            }
+                        } label: {
+                            Label("Shuffle", systemImage: "shuffle")
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                }
+
+                ForEach(playlist.songs) { song in
+                    SongRowView(
+                        song: song,
+                        isPlaying: player.currentSong?.videoId == song.videoId,
+                        onTap: { player.playSong(song, in: playlist.songs, sourceTitle: playlist.title) },
+                        onPlayNext: { player.playNext(song) },
+                        onAddToQueue: { player.addToQueue(song) },
+                        onDownload: { Task { await downloads.download(song) } }
+                    )
+                    .padding(.horizontal, 16)
+                }
+            }
+            .padding(.bottom, player.currentSong == nil ? 24 : 96)
         }
-        .listStyle(.plain)
         .background(BitChordColors.surface.ignoresSafeArea())
         .navigationTitle(playlist.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(role: .destructive) {
+                    SpotifyImportStore.shared.remove(id: playlist.id)
+                    dismiss()
+                } label: {
+                    Image(systemName: "trash")
+                }
+            }
+        }
     }
 }

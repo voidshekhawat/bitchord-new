@@ -281,7 +281,7 @@ struct ArtistPage: Sendable {
 }
 
 struct LibraryPage: Sendable {
-    let likedSongs: [Song]
+    var likedSongs: [Song]
     let librarySongs: [Song]
     let shelves: [HomeShelf]
     var likedContinuation: String? = nil
