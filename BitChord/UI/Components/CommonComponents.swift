@@ -88,7 +88,68 @@ struct SongRowView: View {
     var onAddToQueue: (() -> Void)? = nil
     var onDownload: (() -> Void)? = nil
 
+    @ObservedObject private var repo = YtMusicRepository.shared
+    @ObservedObject private var downloads = DownloadManager.shared
+    @State private var swipeOffset: CGFloat = 0
+    @State private var didTriggerSwipeHaptic = false
+    @State private var navBrowseTarget: NavTarget?
+
+    private struct NavTarget: Identifiable, Hashable {
+        let id: String
+        let title: String
+    }
+
     var body: some View {
+        ZStack(alignment: .trailing) {
+            if swipeOffset < -8 {
+                HStack(spacing: 6) {
+                    Image(systemName: didTriggerSwipeHaptic ? "checkmark.circle.fill" : "text.append")
+                    Text(didTriggerSwipeHaptic ? "Queued" : "Queue")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(BitChordColors.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .opacity(min(1.0, Double(-swipeOffset) / 56.0))
+            }
+
+            rowContent
+                .offset(x: swipeOffset)
+                .gesture(
+                    DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                            let dx = min(0, max(-96, value.translation.width))
+                            swipeOffset = dx
+                            if dx <= -60 && !didTriggerSwipeHaptic {
+                                didTriggerSwipeHaptic = true
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            } else if dx > -60 && didTriggerSwipeHaptic {
+                                didTriggerSwipeHaptic = false
+                            }
+                        }
+                        .onEnded { value in
+                            if value.translation.width <= -60 {
+                                if let onAddToQueue {
+                                    onAddToQueue()
+                                } else {
+                                    AudioPlayerManager.shared.addToQueue(song)
+                                }
+                            }
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                swipeOffset = 0
+                                didTriggerSwipeHaptic = false
+                            }
+                        }
+                )
+        }
+        .navigationDestination(item: $navBrowseTarget) { target in
+            DetailView(browseId: target.id, titleHint: target.title)
+        }
+    }
+
+    private var rowContent: some View {
         Button(action: onTap) {
             HStack(spacing: 12) {
                 ArtworkImage(urlString: song.artworkAt(ArtSize.row), cornerRadius: 8, size: 52)
@@ -123,14 +184,66 @@ struct SongRowView: View {
                 }
 
                 Menu {
-                    if let onPlayNext {
-                        Button("Play Next", systemImage: "text.insert", action: onPlayNext)
+                    Button {
+                        if let onPlayNext {
+                            onPlayNext()
+                        } else {
+                            AudioPlayerManager.shared.playNext(song)
+                        }
+                    } label: {
+                        Label("Play Next", systemImage: "text.insert")
                     }
-                    if let onAddToQueue {
-                        Button("Add to Queue", systemImage: "text.append", action: onAddToQueue)
+
+                    Button {
+                        if let onAddToQueue {
+                            onAddToQueue()
+                        } else {
+                            AudioPlayerManager.shared.addToQueue(song)
+                        }
+                    } label: {
+                        Label("Add to Queue", systemImage: "text.append")
                     }
-                    if let onDownload {
-                        Button("Download", systemImage: "arrow.down.circle", action: onDownload)
+
+                    let isLiked = repo.likedVideoIds.contains(song.videoId)
+                    Button {
+                        Task { await repo.toggleLike(song: song) }
+                    } label: {
+                        Label(isLiked ? "Remove from Liked" : "Like Song", systemImage: isLiked ? "heart.slash" : "heart")
+                    }
+
+                    let isDownloaded = downloads.isDownloaded(song.videoId)
+                    Button {
+                        if isDownloaded {
+                            downloads.remove(song.videoId)
+                        } else if let onDownload {
+                            onDownload()
+                        } else {
+                            Task { await downloads.download(song) }
+                        }
+                    } label: {
+                        Label(isDownloaded ? "Remove Download" : "Download", systemImage: isDownloaded ? "trash" : "arrow.down.circle")
+                    }
+
+                    if let albumId = song.albumId, !albumId.isEmpty {
+                        Button {
+                            navBrowseTarget = NavTarget(id: albumId, title: song.albumName ?? "Album")
+                        } label: {
+                            Label("Go to Album", systemImage: "square.stack")
+                        }
+                    }
+
+                    if let artistId = song.artistId, !artistId.isEmpty {
+                        Button {
+                            navBrowseTarget = NavTarget(id: artistId, title: song.artist)
+                        } label: {
+                            Label("Go to Artist", systemImage: "person.wave.2")
+                        }
+                    }
+
+                    if let shareUrl = URL(string: "https://music.youtube.com/watch?v=\(song.videoId)") {
+                        ShareLink(item: shareUrl) {
+                            Label("Share Song", systemImage: "square.and.arrow.up")
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -141,6 +254,7 @@ struct SongRowView: View {
             }
             .padding(.vertical, 6)
             .contentShape(Rectangle())
+            .background(BitChordColors.surface)
         }
         .buttonStyle(.plain)
     }

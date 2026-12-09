@@ -186,8 +186,11 @@ actor StreamResolver {
                     continue
                 }
                 if await probeStream(stream, deepBoundary: true) {
-                    cache[videoId] = (stream, Date().addingTimeInterval(3600))
-                    return stream
+                    let nStat = await YouTubePlayerJS.shared.lastNStatus()
+                    var out = stream
+                    out.diagnostics = diagnostics.isEmpty ? "Primary (\(nStat))" : "\(nStat); " + diagnostics.joined(separator: "; ")
+                    cache[videoId] = (out, Date().addingTimeInterval(3600))
+                    return out
                 }
                 if openingFallback == nil, await probeStream(stream, deepBoundary: false) {
                     openingFallback = stream

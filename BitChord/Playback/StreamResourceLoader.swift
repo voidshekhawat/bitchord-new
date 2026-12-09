@@ -24,7 +24,7 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
             self.cachedContentLength = clen
         }
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForRequest = 30
         self.session = URLSession(configuration: cfg)
         super.init()
     }

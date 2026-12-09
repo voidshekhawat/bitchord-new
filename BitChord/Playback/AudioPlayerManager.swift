@@ -223,7 +223,7 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func observePlayer(_ player: AVPlayer, item: AVPlayerItem) {
-        let interval = CMTime(seconds: 0.2, preferredTimescale: 1000)
+        let interval = CMTime(seconds: 0.05, preferredTimescale: 1000)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self else { return }

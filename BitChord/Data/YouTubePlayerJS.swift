@@ -36,6 +36,7 @@ actor YouTubePlayerJS {
 
     private var cached: PlayerScript?
     private var lastCallErr: String = "none"
+    private var lastNStat: String = "n=none"
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 15
@@ -49,6 +50,10 @@ actor YouTubePlayerJS {
     func lastStatus() -> String {
         let base = cached?.status ?? "unloaded"
         return lastCallErr == "none" ? base : "\(base),\(lastCallErr)"
+    }
+
+    func lastNStatus() -> String {
+        lastNStat
     }
 
     func deobfuscateUrl(rawUrl: String?, signatureCipher: String?, videoId: String? = nil) async -> URL? {
@@ -81,15 +86,17 @@ actor YouTubePlayerJS {
         guard var comps = URLComponents(string: workingUrlString) else {
             return URL(string: workingUrlString)
         }
-        if let script,
-           script.isReady,
-           let items = comps.queryItems,
+        if let items = comps.queryItems,
            let nIdx = items.firstIndex(where: { $0.name == "n" }),
-           let nVal = items[nIdx].value,
-           let solvedN = await solveN(nVal) {
-            var updated = items
-            updated[nIdx] = URLQueryItem(name: "n", value: solvedN)
-            comps.queryItems = updated
+           let nVal = items[nIdx].value {
+            if let script, script.isReady, let solvedN = await solveN(nVal) {
+                lastNStat = (solvedN == nVal) ? "n=same" : "n=ok"
+                var updated = items
+                updated[nIdx] = URLQueryItem(name: "n", value: solvedN)
+                comps.queryItems = updated
+            }
+        } else {
+            lastNStat = "n=absent"
         }
         return comps.url ?? URL(string: workingUrlString)
     }
@@ -206,7 +213,7 @@ actor YouTubePlayerJS {
 
     private func injectBridge(into js: String, sigExpr: String, nClass: String) -> String? {
         let bridge = """
-        ;window._bcSig=function(INPUT){try{return 'OK:'+String(\(sigExpr));}catch(e){return 'ERR:'+(e&&e.message?e.message:String(e));}};window._bcN=function(i){var u='https://x.googlevideo.com/videoplayback?n='+encodeURIComponent(i);try{return 'OK:'+String((new \(nClass)(u,true)).get('n'));}catch(e){try{return 'OK:'+String((new g.\(nClass)(u,true)).get('n'));}catch(e2){return 'ERR:'+(e2&&e2.message?e2.message:String(e2));}}};
+        ;window._bcSig=function(INPUT){try{return 'OK:'+String(\(sigExpr));}catch(e){return 'ERR:'+(e&&e.message?e.message:String(e));}};window._bcN=function(i){var u='https://x.googlevideo.com/videoplayback?n='+encodeURIComponent(i);try{return 'OK:'+String(\(nClass)(u,true).get('n'));}catch(e0){try{return 'OK:'+String((new \(nClass)(u,true)).get('n'));}catch(e){try{return 'OK:'+String((new g.\(nClass)(u,true)).get('n'));}catch(e2){return 'ERR:'+(e2&&e2.message?e2.message:String(e2));}}}};
         """
         let markers = ["})(_yt_player)", "})(this._yt_player)", "})(_yt_player,", "})("]
         let tailStart = js.index(js.endIndex, offsetBy: -min(js.count, 4096))
@@ -262,13 +269,20 @@ actor YouTubePlayerJS {
     }
 
     private func solveN(_ n: String) async -> String? {
-        let (out, _) = await CipherWebRunner.shared.callN(n)
+        let (out, err) = await CipherWebRunner.shared.callN(n)
         if let out, out.hasPrefix("OK:") {
             let val = String(out.dropFirst(3))
             if !val.isEmpty, val != "undefined", !val.hasPrefix("enhanced_except") {
                 return val
             }
+            lastNStat = "n=bad:\(val)"
+            return nil
         }
+        if let out, out.hasPrefix("ERR:") {
+            lastNStat = "n=js:\(out.dropFirst(4))"
+            return nil
+        }
+        lastNStat = "n=err:\(err ?? "nil")"
         return nil
     }
 
