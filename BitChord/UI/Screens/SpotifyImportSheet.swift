@@ -1,5 +1,6 @@
-import SwiftUI
 import Security
+import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 struct ImportedPlaylist: Identifiable, Codable, Hashable, Sendable {
@@ -39,11 +40,21 @@ final class SpotifyImportStore: ObservableObject {
     }
 }
 
+private enum SpotifyImportMode: String, CaseIterable, Identifiable {
+    case link = "Playlist Link"
+    case csvOrText = "CSV / Track List"
+    var id: String { rawValue }
+}
+
 struct SpotifyImportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var repo: YtMusicRepository
 
+    @State private var mode: SpotifyImportMode = .link
     @State private var playlistUrl = ""
+    @State private var customPlaylistTitle = ""
+    @State private var rawTrackText = ""
+    @State private var showFileImporter = false
     @State private var isImporting = false
     @State private var statusText = ""
     @State private var errorText: String?
@@ -52,14 +63,43 @@ struct SpotifyImportSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://open.spotify.com/playlist/...", text: $playlistUrl)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                } header: {
-                    Text("Spotify Playlist Link")
-                } footer: {
-                    Text("Paste a public Spotify playlist link to match its tracks on YouTube Music and save it to your Library.")
+                    Picker("Source", selection: $mode) {
+                        ForEach(SpotifyImportMode.allCases) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: mode) { _, _ in errorText = nil }
+                }
+
+                if mode == .link {
+                    Section {
+                        TextField("https://open.spotify.com/playlist/...", text: $playlistUrl)
+                            .keyboardType(.URL)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    } header: {
+                        Text("Spotify Playlist Link")
+                    } footer: {
+                        Text("Paste a public Spotify playlist link to match its tracks on YouTube Music and save it to your Library.")
+                    }
+                } else {
+                    Section {
+                        TextField("Playlist Title (optional)", text: $customPlaylistTitle)
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label("Import Exportify CSV File", systemImage: "doc.badge.plus")
+                        }
+                        TextEditor(text: $rawTrackText)
+                            .frame(minHeight: 140)
+                            .font(.system(.footnote, design: .monospaced))
+                            .autocorrectionDisabled()
+                    } header: {
+                        Text("Exportify CSV or Track List")
+                    } footer: {
+                        Text("Export a CSV from exportify.net or paste tracks one per line (\"Song Title - Artist\"). Useful if your network blocks open.spotify.com.")
+                    }
                 }
 
                 if isImporting {
@@ -86,7 +126,7 @@ struct SpotifyImportSheet: View {
                             .frame(maxWidth: .infinity)
                             .fontWeight(.semibold)
                     }
-                    .disabled(isImporting || playlistUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isImporting || !canImport)
                 }
             }
             .navigationTitle("Import from Spotify")
@@ -96,6 +136,37 @@ struct SpotifyImportSheet: View {
                     Button("Cancel") { dismiss() }
                 }
             }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.commaSeparatedText, .plainText]
+            ) { result in
+                switch result {
+                case .success(let url):
+                    let needsSecurity = url.startAccessingSecurityScopedResource()
+                    defer { if needsSecurity { url.stopAccessingSecurityScopedResource() } }
+                    if let content = try? String(contentsOf: url, encoding: .utf8) {
+                        rawTrackText = content
+                        if customPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            customPlaylistTitle = url.deletingPathExtension().lastPathComponent
+                                .replacingOccurrences(of: "_", with: " ")
+                        }
+                        errorText = nil
+                    } else {
+                        errorText = "Could not read the selected file."
+                    }
+                case .failure(let err):
+                    errorText = err.localizedDescription
+                }
+            }
+        }
+    }
+
+    private var canImport: Bool {
+        switch mode {
+        case .link:
+            return !playlistUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .csvOrText:
+            return !rawTrackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
@@ -104,16 +175,30 @@ struct SpotifyImportSheet: View {
         isImporting = true
         defer { isImporting = false }
 
-        guard let playlistId = extractPlaylistId(from: playlistUrl) else {
-            errorText = "Enter a valid Spotify playlist link (open.spotify.com/playlist/...)."
-            return
-        }
-
         do {
-            statusText = "Fetching Spotify tracks…"
-            let (title, tracks) = try await fetchSpotifyTracks(playlistId: playlistId)
+            let playlistId: String
+            let title: String
+            let tracks: [(title: String, artist: String)]
+
+            if mode == .link {
+                guard let id = extractPlaylistId(from: playlistUrl) else {
+                    errorText = "Enter a valid Spotify playlist link (open.spotify.com/playlist/...)."
+                    return
+                }
+                playlistId = id
+                statusText = "Fetching Spotify tracks…"
+                (title, tracks) = try await fetchSpotifyTracks(playlistId: id)
+            } else {
+                playlistId = "csv_\(UUID().uuidString)"
+                let cleanTitle = customPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                title = cleanTitle.isEmpty ? "Imported Playlist" : cleanTitle
+                tracks = parseCSVOrTextTracks(rawTrackText)
+            }
+
             guard !tracks.isEmpty else {
-                errorText = "No tracks found. Make sure the Spotify playlist is public."
+                errorText = mode == .link
+                    ? "No tracks found. Make sure the Spotify playlist is public."
+                    : "No tracks found in the pasted text or CSV."
                 return
             }
 
@@ -151,7 +236,7 @@ struct SpotifyImportSheet: View {
         } catch {
             let nsErr = error as NSError
             if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorSecureConnectionFailed {
-                errorText = "Secure connection to Spotify failed (\(error.localizedDescription)). Check if a VPN, Private Relay, or network filter is blocking open.spotify.com."
+                errorText = "Your network blocked or intercepted the TLS connection to open.spotify.com. Try switching Wi-Fi/mobile data, or switch to the \"CSV / Track List\" tab above using exportify.net."
             } else {
                 errorText = error.localizedDescription
             }
@@ -173,34 +258,75 @@ struct SpotifyImportSheet: View {
         return id.isEmpty ? nil : id
     }
 
-    private func fetchSpotifyTracks(playlistId: String) async throws -> (String, [(title: String, artist: String)]) {
-        let embedUrl = URL(string: "https://open.spotify.com/embed/playlist/\(playlistId)")!
-        var lastError: Error?
+    private func parseCSVOrTextTracks(_ input: String) -> [(title: String, artist: String)] {
+        let lines = input
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return [] }
 
-        // Tier 1: Ephemeral URLSession (no HTTP/3, fresh TLS session)
-        do {
-            let html = try await fetchHTML(url: embedUrl, pinTLS12: false)
-            return try parseNextDataHTML(html)
-        } catch {
-            lastError = error
+        let firstCols = parseCSVRow(lines[0]).map { $0.lowercased() }
+        if firstCols.count >= 2 && (firstCols.contains(where: { $0.contains("track") || $0.contains("title") || $0.contains("name") })) {
+            let titleIdx = firstCols.firstIndex(where: { $0 == "track name" || $0 == "title" || $0 == "song" }) ?? 1
+            let artistIdx = firstCols.firstIndex(where: { $0.contains("artist") }) ?? 3
+            return lines.dropFirst().compactMap { line in
+                let cols = parseCSVRow(line)
+                guard titleIdx < cols.count else { return nil }
+                let title = cols[titleIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { return nil }
+                let artist = artistIdx < cols.count ? cols[artistIdx].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                return (title, artist)
+            }
         }
 
-        // Tier 2: Ephemeral URLSession pinned to TLS 1.2 (avoids TLS 1.3 handshake issues on some networks)
-        do {
-            let html = try await fetchHTML(url: embedUrl, pinTLS12: true)
-            return try parseNextDataHTML(html)
-        } catch {
-            lastError = error
+        return lines.compactMap { line in
+            if let sep = line.range(of: " - ") {
+                let title = String(line[..<sep.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let artist = String(line[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return title.isEmpty ? nil : (title, artist)
+            }
+            return (line, "")
+        }
+    }
+
+    private func parseCSVRow(_ line: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var inQuotes = false
+        var iter = line.makeIterator()
+        while let ch = iter.next() {
+            if ch == "\"" {
+                inQuotes.toggle()
+            } else if ch == "," && !inQuotes {
+                result.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        result.append(current)
+        return result
+    }
+
+    private func fetchSpotifyTracks(playlistId: String) async throws -> (String, [(title: String, artist: String)]) {
+        let embedUrl = URL(string: "https://open.spotify.com/embed/playlist/\(playlistId)")!
+
+        // Tier 1: Ephemeral URLSession (no HTTP/3, fresh TLS session)
+        if let html = try? await fetchHTML(url: embedUrl, pinTLS12: false),
+           let parsed = try? parseNextDataHTML(html) {
+            return parsed
+        }
+
+        // Tier 2: Ephemeral URLSession pinned to TLS 1.2
+        if let html = try? await fetchHTML(url: embedUrl, pinTLS12: true),
+           let parsed = try? parseNextDataHTML(html) {
+            return parsed
         }
 
         // Tier 3: WKWebView fallback (uses WebKit's browser network stack & JS DOM)
-        do {
-            let loader = SpotifyWebLoader()
-            let payload = try await loader.loadEmbedData(playlistId: playlistId)
-            return try parseWebLoaderPayload(payload)
-        } catch {
-            throw lastError ?? error
-        }
+        let loader = SpotifyWebLoader()
+        let payload = try await loader.loadEmbedData(playlistId: playlistId)
+        return try parseWebLoaderPayload(payload)
     }
 
     private func fetchHTML(url: URL, pinTLS12: Bool) async throws -> String {
