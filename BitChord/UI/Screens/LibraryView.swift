@@ -269,6 +269,7 @@ private struct LikedSongsDetailView: View {
         .background(BitChordColors.surface.ignoresSafeArea())
         .navigationTitle("Liked Songs")
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await repo.loadLibrary(force: true) }
     }
 }
 

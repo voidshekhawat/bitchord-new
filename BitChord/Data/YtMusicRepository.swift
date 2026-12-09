@@ -9,6 +9,7 @@ final class YtMusicRepository: ObservableObject {
     @Published var libraryPage: LibraryPage?
     @Published var isLoadingLibrary: Bool = false
     private let localLikesKey = "bitchord_local_liked_songs_v1"
+    private let unlikedIdsKey = "bitchord_unliked_ids_v1"
     private var unlikedVideoIds: Set<String> = []
     @Published var isSignedIn: Bool = false
     @Published var account: Account?
@@ -19,6 +20,9 @@ final class YtMusicRepository: ObservableObject {
            let decoded = try? JSONDecoder().decode([Song].self, from: data) {
             self.likedSongs = decoded
             self.likedVideoIds = Set(decoded.map(\.videoId))
+        }
+        if let unliked = UserDefaults.standard.array(forKey: unlikedIdsKey) as? [String] {
+            self.unlikedVideoIds = Set(unliked)
         }
     }
 
@@ -68,13 +72,31 @@ final class YtMusicRepository: ObservableObject {
         async let albumsRaw = try? InnertubeClient.shared.browse(browseId: "FEmusic_liked_albums")
         let (likedJson, playlistsJson, albumsJson) = await (likedRaw, playlistsRaw, albumsRaw)
 
-        let liked: [Song]
+        var liked: [Song]
         if let likedJson {
-            liked = InnertubeParser.parseDetailPage(likedJson, browseId: "FEmusic_liked_videos").songs
-                .filter { !unlikedVideoIds.contains($0.videoId) }
+            let firstPage = InnertubeParser.parseDetailPage(likedJson, browseId: "FEmusic_liked_videos")
+            var collected = firstPage.songs
+            var seen = Set(collected.map(\.videoId))
+            var continuation = firstPage.continuation
+            var usedTokens = Set<String>()
+            var pageCount = 0
+
+            while let token = continuation, !token.isEmpty, pageCount < 15, usedTokens.insert(token).inserted {
+                pageCount += 1
+                guard let nextJson = try? await InnertubeClient.shared.browse(browseId: "FEmusic_liked_videos", continuation: token) else {
+                    break
+                }
+                let nextPage = InnertubeParser.parseDetailPage(nextJson, browseId: "FEmusic_liked_videos")
+                let fresh = nextPage.songs.filter { seen.insert($0.videoId).inserted }
+                if fresh.isEmpty { break }
+                collected.append(contentsOf: fresh)
+                continuation = nextPage.continuation
+            }
+
+            liked = collected.filter { !unlikedVideoIds.contains($0.videoId) }
             for s in liked { likedVideoIds.insert(s.videoId) }
         } else {
-            liked = libraryPage?.likedSongs ?? []
+            liked = (libraryPage?.likedSongs ?? []).filter { !unlikedVideoIds.contains($0.videoId) }
         }
 
         var shelves: [HomeShelf] = []
@@ -128,6 +150,7 @@ final class YtMusicRepository: ObservableObject {
             likedSongs.removeAll { $0.videoId == song.videoId }
             likedSongs.insert(song, at: 0)
         }
+        UserDefaults.standard.set(Array(unlikedVideoIds), forKey: unlikedIdsKey)
         if let data = try? JSONEncoder().encode(likedSongs) {
             UserDefaults.standard.set(data, forKey: localLikesKey)
         }

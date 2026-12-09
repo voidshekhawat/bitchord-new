@@ -356,7 +356,11 @@ enum InnertubeParser {
     static func findContinuation(_ node: Any) -> String? {
         if let dict = node as? [String: Any] {
             if let next = dict["nextContinuationData"] as? [String: Any],
-               let token = next["continuation"] as? String {
+               let token = next["continuation"] as? String, !token.isEmpty {
+                return token
+            }
+            if let cmd = dict["continuationCommand"] as? [String: Any],
+               let token = cmd["token"] as? String, !token.isEmpty {
                 return token
             }
             for value in dict.values {
