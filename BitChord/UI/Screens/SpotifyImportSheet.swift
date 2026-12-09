@@ -1,5 +1,6 @@
 import Security
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import WebKit
 
@@ -235,8 +236,8 @@ struct SpotifyImportSheet: View {
             dismiss()
         } catch {
             let nsErr = error as NSError
-            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorSecureConnectionFailed {
-                errorText = "Your network blocked or intercepted the TLS connection to open.spotify.com. Try switching Wi-Fi/mobile data, or switch to the \"CSV / Track List\" tab above using exportify.net."
+            if nsErr.domain == NSURLErrorDomain && (nsErr.code == NSURLErrorSecureConnectionFailed || nsErr.code == NSURLErrorNetworkConnectionLost) {
+                errorText = "Could not reach open.spotify.com (\(error.localizedDescription)). Try switching Wi-Fi/mobile data, or use the \"CSV / Track List\" tab above with exportify.net."
             } else {
                 errorText = error.localizedDescription
             }
@@ -311,21 +312,30 @@ struct SpotifyImportSheet: View {
     private func fetchSpotifyTracks(playlistId: String) async throws -> (String, [(title: String, artist: String)]) {
         let embedUrl = URL(string: "https://open.spotify.com/embed/playlist/\(playlistId)")!
 
-        // Tier 1: Ephemeral URLSession (no HTTP/3, fresh TLS session)
-        if let html = try? await fetchHTML(url: embedUrl, pinTLS12: false),
-           let parsed = try? parseNextDataHTML(html) {
-            return parsed
+        // Tier 1: Ephemeral URLSession (retry once on -1005)
+        for attempt in 0..<2 {
+            do {
+                let html = try await fetchHTML(url: embedUrl, pinTLS12: attempt == 1)
+                if let parsed = try? parseNextDataHTML(html) {
+                    return parsed
+                }
+            } catch {
+                // Continue to next tier
+            }
         }
 
-        // Tier 2: Ephemeral URLSession pinned to TLS 1.2
-        if let html = try? await fetchHTML(url: embedUrl, pinTLS12: true),
-           let parsed = try? parseNextDataHTML(html) {
-            return parsed
-        }
-
-        // Tier 3: WKWebView fallback (uses WebKit's browser network stack & JS DOM)
+        // Tier 2: Attached WKWebView fallback on /embed/playlist/ then /playlist/
         let loader = SpotifyWebLoader()
-        let payload = try await loader.loadEmbedData(playlistId: playlistId)
+        do {
+            let payload = try await loader.loadPlaylistData(urlString: "https://open.spotify.com/embed/playlist/\(playlistId)")
+            let parsed = try parseWebLoaderPayload(payload)
+            if !parsed.1.isEmpty { return parsed }
+        } catch {
+            // Try full playlist page via WKWebView
+        }
+
+        let fallbackLoader = SpotifyWebLoader()
+        let payload = try await fallbackLoader.loadPlaylistData(urlString: "https://open.spotify.com/playlist/\(playlistId)")
         return try parseWebLoaderPayload(payload)
     }
 
@@ -424,8 +434,8 @@ private final class SpotifyWebLoader: NSObject, WKNavigationDelegate {
     private var continuation: CheckedContinuation<String, Error>?
     private var timeoutTask: Task<Void, Never>?
 
-    func loadEmbedData(playlistId: String) async throws -> String {
-        guard let url = URL(string: "https://open.spotify.com/embed/playlist/\(playlistId)") else {
+    func loadPlaylistData(urlString: String) async throws -> String {
+        guard let url = URL(string: urlString) else {
             throw URLError(.badURL)
         }
 
@@ -435,8 +445,16 @@ private final class SpotifyWebLoader: NSObject, WKNavigationDelegate {
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
             let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+            wv.alpha = 0.01
+            wv.isUserInteractionEnabled = false
             wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
             wv.navigationDelegate = self
+            if let window = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .flatMap(\.windows)
+                .first(where: { $0.isKeyWindow }) {
+                window.addSubview(wv)
+            }
             self.webView = wv
 
             self.timeoutTask = Task { @MainActor [weak self] in
@@ -515,6 +533,7 @@ private final class SpotifyWebLoader: NSObject, WKNavigationDelegate {
         timeoutTask = nil
         webView?.stopLoading()
         webView?.navigationDelegate = nil
+        webView?.removeFromSuperview()
         webView = nil
         cont.resume(with: result)
     }
