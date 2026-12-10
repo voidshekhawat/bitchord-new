@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import MediaPlayer
+import UIKit
 
 enum RepeatMode: String, CaseIterable, Sendable {
     case off, all, one
@@ -54,6 +55,8 @@ final class AudioPlayerManager: ObservableObject {
     private var isSeeking: Bool = false
     private var seekGeneration: Int = 0
     private var loadGeneration: Int = 0
+    private var nowPlayingArtwork: (videoId: String, artwork: MPMediaItemArtwork)?
+    private var fetchingArtworkVideoId: String?
 
     init() {
         configureAudioSession()
@@ -304,6 +307,7 @@ final class AudioPlayerManager: ObservableObject {
                         self.currentTimeMs = self.durationMs > 0 ? min(ms, self.durationMs) : ms
                     }
                 }
+                let prevDur = self.durationMs
                 let dur = item.duration.seconds
                 if dur.isFinite && dur > 0 {
                     self.durationMs = Int64(dur * 1000)
@@ -311,11 +315,20 @@ final class AudioPlayerManager: ObservableObject {
                           rangeEnd.isFinite && rangeEnd > 0 {
                     self.durationMs = Int64(rangeEnd * 1000)
                 }
+                if abs(self.durationMs - prevDur) > 500 || (prevDur == 0 && self.durationMs > 0) {
+                    self.updateNowPlayingInfo()
+                }
             }
         }
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             Task { @MainActor in
-                if item.status == .failed {
+                if item.status == .readyToPlay {
+                    let dur = item.duration.seconds
+                    if dur.isFinite && dur > 0 {
+                        self?.durationMs = Int64(dur * 1000)
+                    }
+                    self?.updateNowPlayingInfo()
+                } else if item.status == .failed {
                     self?.isBuffering = false
                     self?.isPlaying = false
                     if let err = item.error as NSError? {
@@ -361,12 +374,49 @@ final class AudioPlayerManager: ObservableObject {
             MPMediaItemPropertyTitle: song.title,
             MPMediaItemPropertyArtist: song.artist,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(currentTimeMs) / 1000.0,
-            MPMediaItemPropertyPlaybackDuration: Double(durationMs) / 1000.0,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
+        if durationMs > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = Double(durationMs) / 1000.0
+        }
         if let album = song.albumName {
             info[MPMediaItemPropertyAlbumTitle] = album
         }
+        if let cached = nowPlayingArtwork, cached.videoId == song.videoId {
+            info[MPMediaItemPropertyArtwork] = cached.artwork
+        } else {
+            fetchLockScreenArtwork(for: song)
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func fetchLockScreenArtwork(for song: Song) {
+        guard fetchingArtworkVideoId != song.videoId else { return }
+        guard let urlStr = song.artworkAt(ArtSize.player), let url = URL(string: urlStr) else { return }
+        fetchingArtworkVideoId = song.videoId
+        let vid = song.videoId
+
+        Task {
+            var req = URLRequest(url: url)
+            req.assumesHTTP3Capable = false
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let img = UIImage(data: data) else {
+                await MainActor.run {
+                    if self.fetchingArtworkVideoId == vid { self.fetchingArtworkVideoId = nil }
+                }
+                return
+            }
+            let artwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            await MainActor.run {
+                self.nowPlayingArtwork = (vid, artwork)
+                if self.fetchingArtworkVideoId == vid { self.fetchingArtworkVideoId = nil }
+                if self.currentSong?.videoId == vid {
+                    self.updateNowPlayingInfo()
+                }
+            }
+        }
     }
 }
