@@ -427,12 +427,46 @@ enum InnertubeParser {
         return nil
     }
 
+    private static func isDurationToken(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: ":")
+        guard parts.count == 2 || parts.count == 3 else { return false }
+        guard parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else { return false }
+        if parts.count == 2 {
+            return parts[1].count == 2
+        }
+        return parts[1].count == 2 && parts[2].count == 2
+    }
+
     private static func extractDuration(from renderer: [String: Any]) -> String? {
         let fixed = renderer["fixedColumns"] as? [[String: Any]] ?? []
         for col in fixed {
-            if let text = runsText((col["musicResponsiveListItemFixedColumnRenderer"] as? [String: Any])?["text"]),
-               text.contains(":") {
+            if let text = runsText((col["musicResponsiveListItemFixedColumnRenderer"] as? [String: Any])?["text"])?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               isDurationToken(text) {
                 return text
+            }
+        }
+        let flex = renderer["flexColumns"] as? [[String: Any]] ?? []
+        for col in flex.dropFirst() {
+            if let textObj = (col["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])?["text"] as? [String: Any],
+               let runs = textObj["runs"] as? [[String: Any]] {
+                for run in runs.reversed() {
+                    if let raw = run["text"] as? String {
+                        let candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if isDurationToken(candidate) {
+                            return candidate
+                        }
+                    }
+                }
+            }
+            if let full = runsText((col["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any])?["text"]) {
+                for part in full.components(separatedBy: "•").reversed() {
+                    let candidate = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isDurationToken(candidate) {
+                        return candidate
+                    }
+                }
             }
         }
         return nil
