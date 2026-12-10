@@ -280,8 +280,10 @@ final class AudioPlayerManager: ObservableObject {
 
             if index + 1 < timeline.count {
                 let nextSong = timeline[index + 1]
-                Task.detached(priority: .utility) {
-                    _ = try? await StreamResolver.shared.resolve(videoId: nextSong.videoId, title: nextSong.title, artist: nextSong.artist)
+                if DownloadManager.shared.localAudioUrl(for: nextSong.videoId) == nil {
+                    Task.detached(priority: .utility) {
+                        _ = try? await StreamResolver.shared.resolve(videoId: nextSong.videoId, title: nextSong.title, artist: nextSong.artist)
+                    }
                 }
             }
 
@@ -383,19 +385,27 @@ final class AudioPlayerManager: ObservableObject {
         if let album = song.albumName {
             info[MPMediaItemPropertyAlbumTitle] = album
         }
+        if nowPlayingArtwork?.videoId != song.videoId {
+            fetchLockScreenArtwork(for: song)
+        }
         if let cached = nowPlayingArtwork, cached.videoId == song.videoId {
             info[MPMediaItemPropertyArtwork] = cached.artwork
-        } else {
-            fetchLockScreenArtwork(for: song)
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     private func fetchLockScreenArtwork(for song: Song) {
         guard fetchingArtworkVideoId != song.videoId else { return }
-        guard let urlStr = song.artworkAt(ArtSize.player), let url = URL(string: urlStr) else { return }
-        fetchingArtworkVideoId = song.videoId
         let vid = song.videoId
+        if let localArt = DownloadManager.cachedArtworkUrl(for: vid),
+           let data = try? Data(contentsOf: localArt),
+           let img = UIImage(data: data) {
+            let artwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            self.nowPlayingArtwork = (vid, artwork)
+            return
+        }
+        guard let urlStr = song.artworkAt(ArtSize.player), let url = URL(string: urlStr) else { return }
+        fetchingArtworkVideoId = vid
 
         Task {
             var req = URLRequest(url: url)

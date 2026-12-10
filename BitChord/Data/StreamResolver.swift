@@ -197,6 +197,12 @@ actor StreamResolver {
                 }
                 diagnostics.append("\(profile.name): 403 past 2M")
             } catch {
+                let nsErr = error as NSError
+                if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorNotConnectedToInternet {
+                    throw NSError(domain: "StreamResolver", code: NSURLErrorNotConnectedToInternet, userInfo: [
+                        NSLocalizedDescriptionKey: "You're offline. Only downloaded songs can be played without an internet connection."
+                    ])
+                }
                 diagnostics.append("\(profile.name): \(error.localizedDescription)")
             }
         }

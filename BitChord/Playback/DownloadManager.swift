@@ -8,12 +8,14 @@ final class DownloadManager: ObservableObject {
     @Published var activeDownloads: Set<String> = []
     @Published var lastDownloadError: String?
 
-    private let folderUrl: URL = {
+    private nonisolated static func downloadsDirectory() -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         let dir = docs.appendingPathComponent("BitChordDownloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
-    }()
+    }
+
+    private let folderUrl: URL = DownloadManager.downloadsDirectory()
 
     private let indexKey = "bitchord_downloaded_songs_v1"
 
@@ -32,11 +34,20 @@ final class DownloadManager: ObservableObject {
         downloadedSongs.contains { $0.videoId == videoId } && localAudioUrl(for: videoId) != nil
     }
 
+    nonisolated static func cachedArtworkUrl(for videoId: String) -> URL? {
+        let url = downloadsDirectory().appendingPathComponent("\(videoId).jpg")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     func localAudioUrl(for videoId: String) -> URL? {
         let url = folderUrl.appendingPathComponent("\(videoId).m4a")
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         guard Self.isValidMp4File(at: url) else {
             try? FileManager.default.removeItem(at: url)
+            if downloadedSongs.contains(where: { $0.videoId == videoId }) {
+                downloadedSongs.removeAll { $0.videoId == videoId }
+                saveIndex()
+            }
             return nil
         }
         return url
@@ -100,6 +111,17 @@ final class DownloadManager: ObservableObject {
             }
             try FileManager.default.moveItem(at: tempUrl, to: dest)
 
+            if let artStr = song.artworkAt(ArtSize.player), let artUrl = URL(string: artStr) {
+                var artReq = URLRequest(url: artUrl)
+                artReq.assumesHTTP3Capable = false
+                if let (artData, artResp) = try? await session.data(for: artReq),
+                   let http = artResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   !artData.isEmpty {
+                    let artDest = folderUrl.appendingPathComponent("\(song.videoId).jpg")
+                    try? artData.write(to: artDest, options: .atomic)
+                }
+            }
+
             if let lyrics = await LyricsRepository.shared.fetchLyrics(for: song) {
                 let lrc = LrcParser.toLrc(lyrics.lines)
                 let lrcDest = folderUrl.appendingPathComponent("\(song.videoId).lrc")
@@ -119,7 +141,9 @@ final class DownloadManager: ObservableObject {
 
     func remove(_ videoId: String) {
         let dest = folderUrl.appendingPathComponent("\(videoId).m4a")
+        let artDest = folderUrl.appendingPathComponent("\(videoId).jpg")
         try? FileManager.default.removeItem(at: dest)
+        try? FileManager.default.removeItem(at: artDest)
         downloadedSongs.removeAll { $0.videoId == videoId }
         saveIndex()
     }
@@ -165,7 +189,14 @@ final class DownloadManager: ObservableObject {
     private func loadIndex() {
         guard let data = UserDefaults.standard.data(forKey: indexKey),
               let decoded = try? JSONDecoder().decode([Song].self, from: data) else { return }
-        downloadedSongs = decoded
+        let valid = decoded.filter { song in
+            let url = folderUrl.appendingPathComponent("\(song.videoId).m4a")
+            return FileManager.default.fileExists(atPath: url.path) && Self.isValidMp4File(at: url)
+        }
+        downloadedSongs = valid
+        if valid.count != decoded.count {
+            saveIndex()
+        }
     }
 
     private func saveIndex() {
