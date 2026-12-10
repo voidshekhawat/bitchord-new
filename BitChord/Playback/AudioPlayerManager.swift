@@ -51,6 +51,9 @@ final class AudioPlayerManager: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
     private var resourceLoader: StreamResourceLoader?
+    private var isSeeking: Bool = false
+    private var seekGeneration: Int = 0
+    private var loadGeneration: Int = 0
 
     init() {
         configureAudioSession()
@@ -140,13 +143,17 @@ final class AudioPlayerManager: ObservableObject {
         let clamped = max(0, ms)
         let cmTime = CMTime(value: clamped, timescale: 1000)
         let tol = CMTime(seconds: 0.25, preferredTimescale: 1000)
+        seekGeneration += 1
+        let gen = seekGeneration
+        isSeeking = true
         currentTimeMs = clamped
         updateNowPlayingInfo()
         player?.currentItem?.cancelPendingSeeks()
         player?.seek(to: cmTime, toleranceBefore: tol, toleranceAfter: tol) { [weak self] finished in
             Task { @MainActor in
-                guard let self, finished else { return }
-                if let secs = self.player?.currentTime().seconds, secs.isFinite && secs >= 0 {
+                guard let self, gen == self.seekGeneration else { return }
+                self.isSeeking = false
+                if finished, let secs = self.player?.currentTime().seconds, secs.isFinite && secs >= 0 {
                     self.currentTimeMs = Int64(secs * 1000)
                 }
                 if self.isPlaying && self.player?.timeControlStatus == .paused {
@@ -154,6 +161,11 @@ final class AudioPlayerManager: ObservableObject {
                 }
                 self.updateNowPlayingInfo()
             }
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, gen == self.seekGeneration, self.isSeeking else { return }
+            self.isSeeking = false
         }
     }
 
@@ -196,13 +208,37 @@ final class AudioPlayerManager: ObservableObject {
         QueueTimeline.appendToUserQueue(song, into: &timeline, currentIndex: currentIndex)
     }
 
+    private func teardownCurrentPlayer() {
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        statusObserver = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        resourceLoader = nil
+    }
+
     private func loadAndPlay(at index: Int) async {
         guard index >= 0 && index < timeline.count else { return }
+        loadGeneration += 1
+        let gen = loadGeneration
         let song = timeline[index]
+
+        teardownCurrentPlayer()
+        isSeeking = false
+        seekGeneration += 1
+        isPlaying = false
         isBuffering = true
         playbackError = nil
         currentTimeMs = 0
         durationMs = song.durationMillis
+        updateNowPlayingInfo()
 
         do {
             let item: AVPlayerItem
@@ -211,6 +247,7 @@ final class AudioPlayerManager: ObservableObject {
                 activeStreamInfo = nil
             } else {
                 let resolved = try await StreamResolver.shared.resolve(videoId: song.videoId, title: song.title, artist: song.artist)
+                guard gen == self.loadGeneration else { return }
                 activeStreamInfo = resolved
                 if resolved.mimeType.contains("mpegURL") {
                     self.resourceLoader = nil
@@ -224,18 +261,11 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
 
-            if let timeObserver, let player {
-                player.removeTimeObserver(timeObserver)
-                self.timeObserver = nil
-            }
-            if let endObserver {
-                NotificationCenter.default.removeObserver(endObserver)
-                self.endObserver = nil
-            }
-
             if let audioMix = await EqualizerAudioTap.makeAudioMix(for: item.asset) {
                 item.audioMix = audioMix
             }
+            guard gen == self.loadGeneration else { return }
+
             let newPlayer = AVPlayer(playerItem: item)
             self.player = newPlayer
             observePlayer(newPlayer, item: item)
@@ -244,6 +274,13 @@ final class AudioPlayerManager: ObservableObject {
             isBuffering = false
             RecommendationEngine.shared.recordPlay(song)
             updateNowPlayingInfo()
+
+            if index + 1 < timeline.count {
+                let nextSong = timeline[index + 1]
+                Task.detached(priority: .utility) {
+                    _ = try? await StreamResolver.shared.resolve(videoId: nextSong.videoId, title: nextSong.title, artist: nextSong.artist)
+                }
+            }
 
             if autoplayEnabled && index >= timeline.count - 2 {
                 await refillAutoplayIfNeeded(seed: song)
@@ -260,7 +297,7 @@ final class AudioPlayerManager: ObservableObject {
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if self.isPlaying && player.timeControlStatus != .paused {
+                if !self.isSeeking && self.isPlaying && player.timeControlStatus != .paused {
                     let secs = time.seconds
                     if secs.isFinite && secs >= 0 {
                         let ms = Int64(secs * 1000)

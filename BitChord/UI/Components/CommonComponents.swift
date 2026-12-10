@@ -57,6 +57,7 @@ struct ArtworkImage: View {
             loadedImage = cached
             return
         }
+        loadedImage = nil
         guard let url = URL(string: urlString) else { return }
         var req = URLRequest(url: url)
         req.assumesHTTP3Capable = false

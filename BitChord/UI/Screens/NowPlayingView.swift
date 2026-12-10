@@ -216,6 +216,7 @@ private struct ScrubberSectionView: View {
             .frame(height: 28)
             .onChange(of: player.currentSong?.videoId) { _, _ in
                 isDragging = false
+                dragProgress = 0
             }
 
             HStack {
