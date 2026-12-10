@@ -142,10 +142,41 @@ final class DownloadManager: ObservableObject {
     func remove(_ videoId: String) {
         let dest = folderUrl.appendingPathComponent("\(videoId).m4a")
         let artDest = folderUrl.appendingPathComponent("\(videoId).jpg")
+        let lrcDest = folderUrl.appendingPathComponent("\(videoId).lrc")
         try? FileManager.default.removeItem(at: dest)
         try? FileManager.default.removeItem(at: artDest)
+        try? FileManager.default.removeItem(at: lrcDest)
         downloadedSongs.removeAll { $0.videoId == videoId }
         saveIndex()
+    }
+
+    func removeAllDownloads() {
+        if let files = try? FileManager.default.contentsOfDirectory(at: folderUrl, includingPropertiesForKeys: nil) {
+            for f in files {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
+        downloadedSongs.removeAll()
+        saveIndex()
+    }
+
+    func totalDownloadsBytes() -> Int64 {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: folderUrl,
+            includingPropertiesForKeys: [.fileSizeKey]
+        ) else { return 0 }
+        return files.reduce(0) { sum, url in
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return sum + Int64(size)
+        }
+    }
+
+    func totalCacheBytes() -> Int64 {
+        Int64(URLCache.shared.currentDiskUsage)
+    }
+
+    func clearCache() {
+        URLCache.shared.removeAllCachedResponses()
     }
 
     private func fetchChunk(url: URL, headers: [String: String], start: Int64, end: Int64) async throws -> (Data, HTTPURLResponse) {

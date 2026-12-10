@@ -4,9 +4,14 @@ struct SettingsView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var repo: YtMusicRepository
     @EnvironmentObject private var party: ListenTogetherClient
+    @EnvironmentObject private var downloads: DownloadManager
 
     @Binding var showSignIn: Bool
     @Binding var showListenTogether: Bool
+
+    @State private var downloadsBytes: Int64 = 0
+    @State private var cacheBytes: Int64 = 0
+    @State private var showRemoveAllConfirm = false
 
     var body: some View {
         Form {
@@ -51,6 +56,21 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Storage & Offline") {
+                LabeledContent("Downloaded Songs", value: "\(downloads.downloadedSongs.count) (\(formatBytes(downloadsBytes)))")
+                LabeledContent("Artwork & Network Cache", value: formatBytes(cacheBytes))
+
+                Button("Clear Cache") {
+                    downloads.clearCache()
+                    refreshStorageStats()
+                }
+
+                Button("Remove All Downloads", role: .destructive) {
+                    showRemoveAllConfirm = true
+                }
+                .disabled(downloads.downloadedSongs.isEmpty && downloadsBytes == 0)
+            }
+
             Section("Listen Together") {
                 TextField("Server URL", text: $party.serverUrl)
                     .keyboardType(.URL)
@@ -64,6 +84,32 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .onAppear { refreshStorageStats() }
+        .onChange(of: downloads.downloadedSongs.count) { _, _ in
+            refreshStorageStats()
+        }
+        .confirmationDialog(
+            "Remove all downloaded songs?",
+            isPresented: $showRemoveAllConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Remove All Downloads", role: .destructive) {
+                downloads.removeAllDownloads()
+                refreshStorageStats()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes all offline audio files and cached lyrics from this device.")
+        }
+    }
+
+    private func refreshStorageStats() {
+        downloadsBytes = downloads.totalDownloadsBytes()
+        cacheBytes = downloads.totalCacheBytes()
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     private func clearSession() async {
