@@ -208,6 +208,12 @@ struct SongRowView: View {
                 }
 
                 Button {
+                    AudioPlayerManager.shared.startRadio(for: song)
+                } label: {
+                    Label("Start Song Radio", systemImage: "dot.radiowaves.left.and.right")
+                }
+
+                Button {
                     Task { await YtMusicRepository.shared.toggleLike(song: song) }
                 } label: {
                     let isLiked = YtMusicRepository.shared.likedVideoIds.contains(song.videoId)

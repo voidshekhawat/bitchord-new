@@ -101,6 +101,19 @@ final class AudioPlayerManager: ObservableObject {
         Task { await loadAndPlay(at: currentIndex) }
     }
 
+    func startRadio(for song: Song) {
+        let entry = QueueTimeline.asQueueEntry(song, tier: .context)
+        timeline = [entry]
+        currentIndex = 0
+        Task {
+            await loadAndPlay(at: 0)
+            let radio = await RecommendationEngine.shared.buildRadio(for: song)
+            let extras = radio.dropFirst().map { QueueTimeline.asQueueEntry($0, tier: .autoplay) }
+            let existing = Set(self.timeline.map(\.videoId))
+            self.timeline.append(contentsOf: extras.filter { !existing.contains($0.videoId) })
+        }
+    }
+
     func playAt(index: Int) {
         guard index >= 0 && index < timeline.count else { return }
         currentIndex = index
@@ -145,6 +158,9 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func skipNext() {
+        if let current = currentSong, durationMs > 45_000, currentTimeMs < 20_000 {
+            RecommendationEngine.shared.recordSkip(current)
+        }
         if repeatMode == .one {
             seek(toMs: 0)
             resume()
@@ -226,6 +242,7 @@ final class AudioPlayerManager: ObservableObject {
             newPlayer.play()
             isPlaying = true
             isBuffering = false
+            RecommendationEngine.shared.recordPlay(song)
             updateNowPlayingInfo()
 
             if autoplayEnabled && index >= timeline.count - 2 {
@@ -280,14 +297,20 @@ final class AudioPlayerManager: ObservableObject {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.skipNext() }
+            Task { @MainActor in
+                if let current = self?.currentSong {
+                    RecommendationEngine.shared.recordCompletion(current)
+                }
+                self?.skipNext()
+            }
         }
     }
 
     private func refillAutoplayIfNeeded(seed: Song) async {
         guard autoplayEnabled else { return }
         if let candidates = try? await YtMusicRepository.shared.fetchWatchQueue(videoId: seed.videoId) {
-            let added = QueueTimeline.extendAutoplay(existing: timeline, candidates: candidates)
+            let ranked = RecommendationEngine.shared.rankCandidates(candidates, excluding: Set(timeline.map(\.videoId)))
+            let added = QueueTimeline.extendAutoplay(existing: timeline, candidates: ranked)
             timeline.append(contentsOf: added)
         }
     }
