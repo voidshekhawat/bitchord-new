@@ -74,7 +74,7 @@ struct SettingsView: View {
             } header: {
                 Text("Lossless Audio")
             } footer: {
-                Text("Add a custom HTTP JSON resolver or JavaScript module to stream FLAC/Hi-Res audio before falling back to YouTube Music.")
+                Text("Add a BitChord/SoundFean addon URL, HTTP JSON resolver, or JavaScript module to stream FLAC/Hi-Res audio before falling back to YouTube Music.")
             }
 
             Section("Storage & Offline") {
@@ -158,7 +158,7 @@ private struct LosslessSourcesView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("No Custom Sources Configured")
                             .font(.headline)
-                        Text("Tap + to add an HTTP JSON endpoint (e.g. https://your-host/resolve?title={title}&artist={artist}) or a JavaScript resolveStream module.")
+                        Text("Tap + to paste a BitChord / SoundFean addon URL (e.g. https://host/.../manifest.json or base URL), an HTTP JSON endpoint template, or a JavaScript resolveStream module.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -281,7 +281,7 @@ private struct AddLosslessSourceSheet: View {
         NavigationStack {
             Form {
                 Section("Source Info") {
-                    TextField("Name (e.g. My Lossless API)", text: $name)
+                    TextField("Name (e.g. Qobuz Lossless)", text: $name)
                     Picker("Type", selection: $kind) {
                         ForEach(ModuleSourceKind.allCases) { k in
                             Text(k.rawValue).tag(k)
@@ -292,7 +292,7 @@ private struct AddLosslessSourceSheet: View {
 
                 if kind == .httpEndpoint {
                     Section {
-                        TextField("https://host/resolve?title={title}&artist={artist}", text: $endpointTemplate)
+                        TextField("https://addon-host/path or .../manifest.json", text: $endpointTemplate)
                             .keyboardType(.URL)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
@@ -300,9 +300,9 @@ private struct AddLosslessSourceSheet: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                     } header: {
-                        Text("Endpoint Template")
+                        Text("Addon or Endpoint URL")
                     } footer: {
-                        Text("Supports {title}, {artist}, {videoId}, and {query}. Endpoint should return JSON with url, quality, mimeType, and kbps.")
+                        Text("Paste a BitChord / SoundFean addon base URL (or /manifest.json) to search and stream automatically, or a custom endpoint template using {title}, {artist}, {videoId}, or {query}.")
                     }
                 } else {
                     Section {
