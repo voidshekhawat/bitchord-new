@@ -40,17 +40,21 @@ final class DownloadManager: ObservableObject {
     }
 
     func localAudioUrl(for videoId: String) -> URL? {
-        let url = folderUrl.appendingPathComponent("\(videoId).m4a")
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        guard Self.isValidMp4File(at: url) else {
-            try? FileManager.default.removeItem(at: url)
-            if downloadedSongs.contains(where: { $0.videoId == videoId }) {
-                downloadedSongs.removeAll { $0.videoId == videoId }
-                saveIndex()
+        for ext in ["flac", "m4a", "mp3"] {
+            let url = folderUrl.appendingPathComponent("\(videoId).\(ext)")
+            if FileManager.default.fileExists(atPath: url.path) {
+                if Self.isValidAudioFile(at: url) {
+                    return url
+                } else {
+                    try? FileManager.default.removeItem(at: url)
+                    if downloadedSongs.contains(where: { $0.videoId == videoId }) {
+                        downloadedSongs.removeAll { $0.videoId == videoId }
+                        saveIndex()
+                    }
+                }
             }
-            return nil
         }
-        return url
+        return nil
     }
 
     func download(_ song: Song) async {
@@ -99,13 +103,21 @@ final class DownloadManager: ObservableObject {
             }
             try handle.close()
 
-            guard Self.isValidMp4File(at: tempUrl) else {
+            guard Self.isValidAudioFile(at: tempUrl) else {
                 try? FileManager.default.removeItem(at: tempUrl)
                 lastDownloadError = "Downloaded file was not valid audio"
                 return
             }
 
-            let dest = folderUrl.appendingPathComponent("\(song.videoId).m4a")
+            let ext: String
+            if stream.mimeType.lowercased().contains("flac") {
+                ext = "flac"
+            } else if stream.mimeType.lowercased().contains("mpeg") || stream.mimeType.lowercased().contains("mp3") {
+                ext = "mp3"
+            } else {
+                ext = "m4a"
+            }
+            let dest = folderUrl.appendingPathComponent("\(song.videoId).\(ext)")
             if FileManager.default.fileExists(atPath: dest.path) {
                 try? FileManager.default.removeItem(at: dest)
             }
@@ -140,12 +152,10 @@ final class DownloadManager: ObservableObject {
     }
 
     func remove(_ videoId: String) {
-        let dest = folderUrl.appendingPathComponent("\(videoId).m4a")
-        let artDest = folderUrl.appendingPathComponent("\(videoId).jpg")
-        let lrcDest = folderUrl.appendingPathComponent("\(videoId).lrc")
-        try? FileManager.default.removeItem(at: dest)
-        try? FileManager.default.removeItem(at: artDest)
-        try? FileManager.default.removeItem(at: lrcDest)
+        for ext in ["flac", "m4a", "mp3", "jpg", "lrc"] {
+            let dest = folderUrl.appendingPathComponent("\(videoId).\(ext)")
+            try? FileManager.default.removeItem(at: dest)
+        }
         downloadedSongs.removeAll { $0.videoId == videoId }
         saveIndex()
     }
@@ -207,22 +217,27 @@ final class DownloadManager: ObservableObject {
         return (data, resp as! HTTPURLResponse)
     }
 
-    private static func isValidMp4File(at url: URL) -> Bool {
+    private static func isValidAudioFile(at url: URL) -> Bool {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attrs[.size] as? Int64, size > 4096,
               let fh = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? fh.close() }
         guard let header = try? fh.read(upToCount: 12), header.count >= 8 else { return false }
-        let boxType = String(data: header.subdata(in: 4..<8), encoding: .ascii)
-        return boxType == "ftyp"
+        if String(data: header.subdata(in: 4..<8), encoding: .ascii) == "ftyp" { return true }
+        if String(data: header.subdata(in: 0..<4), encoding: .ascii) == "fLaC" { return true }
+        if String(data: header.subdata(in: 0..<3), encoding: .ascii) == "ID3" { return true }
+        if header[0] == 0xFF && (header[1] & 0xE0) == 0xE0 { return true }
+        return false
     }
 
     private func loadIndex() {
         guard let data = UserDefaults.standard.data(forKey: indexKey),
               let decoded = try? JSONDecoder().decode([Song].self, from: data) else { return }
         let valid = decoded.filter { song in
-            let url = folderUrl.appendingPathComponent("\(song.videoId).m4a")
-            return FileManager.default.fileExists(atPath: url.path) && Self.isValidMp4File(at: url)
+            ["flac", "m4a", "mp3"].contains { ext in
+                let url = folderUrl.appendingPathComponent("\(song.videoId).\(ext)")
+                return FileManager.default.fileExists(atPath: url.path) && Self.isValidAudioFile(at: url)
+            }
         }
         downloadedSongs = valid
         if valid.count != decoded.count {

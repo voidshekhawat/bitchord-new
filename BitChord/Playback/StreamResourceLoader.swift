@@ -74,9 +74,18 @@ final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
                     info.contentLength = http.expectedContentLength
                 }
                 info.isByteRangeAccessSupported = true
-                info.contentType = mimeType.contains("video/mp4")
-                    ? UTType.mpeg4Movie.identifier
-                    : UTType.mpeg4Audio.identifier
+                let lowerMime = mimeType.lowercased()
+                if lowerMime.contains("flac") {
+                    info.contentType = UTType("org.xiph.flac")?.identifier ?? "org.xiph.flac"
+                } else if lowerMime.contains("mpeg") || lowerMime.contains("mp3") {
+                    info.contentType = UTType.mp3.identifier
+                } else if lowerMime.contains("wav") {
+                    info.contentType = UTType.wav.identifier
+                } else if lowerMime.contains("video/mp4") {
+                    info.contentType = UTType.mpeg4Movie.identifier
+                } else {
+                    info.contentType = UTType.mpeg4Audio.identifier
+                }
                 if loadingRequest.dataRequest == nil {
                     _ = data
                     loadingRequest.finishLoading()
