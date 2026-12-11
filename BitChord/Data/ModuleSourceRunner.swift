@@ -161,24 +161,34 @@ actor ModuleSourceRunner {
         let customHeaders = parseCustomHeaders(source.headersJSON)
         let cleanTitle = cleanTrackComponent(title)
         let cleanArtist = cleanTrackComponent(artist)
-        let searchQuery = [cleanTitle, cleanArtist]
+        var searchQuery = [cleanTitle, cleanArtist]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        let encQuery = searchQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? searchQuery
+        if searchQuery.count > 120 {
+            searchQuery = String(searchQuery.prefix(120)).trimmingCharacters(in: .whitespaces)
+        }
 
-        // 1. Search addon (/search?q=... with fallback to ?query=...)
+        // 1. Search addon (/search?query=... first, fallback to /search?q=...)
         var tracks: [[String: Any]] = []
         var lastSearchError: Error?
 
-        for param in ["q", "query"] {
-            let searchURLString = "\(base)/search?\(param)=\(encQuery)"
-            guard let searchURL = URL(string: searchURLString) else { continue }
+        for param in ["query", "q"] {
+            guard var comps = URLComponents(string: "\(base)/search") else { continue }
+            comps.queryItems = [URLQueryItem(name: param, value: searchQuery)]
+            guard let searchURL = comps.url else { continue }
+
             do {
                 let (_, jsonObj) = try await fetchJSONObject(url: searchURL, customHeaders: customHeaders)
+                lastSearchError = nil
                 let parsed = extractTrackList(from: jsonObj)
                 if !parsed.isEmpty {
                     tracks = parsed
                     break
+                } else if let dict = jsonObj as? [String: Any] {
+                    let keys = dict.keys.sorted().joined(separator: ", ")
+                    lastSearchError = NSError(domain: "ModuleSourceRunner", code: -5, userInfo: [
+                        NSLocalizedDescriptionKey: "Addon /search?\(param)= returned 0 tracks (keys: \(keys))."
+                    ])
                 }
             } catch {
                 lastSearchError = error
@@ -272,20 +282,20 @@ actor ModuleSourceRunner {
             return arr
         }
         guard let dict = obj as? [String: Any] else { return [] }
-        for key in ["results", "tracks", "items", "songs"] {
-            if let arr = dict[key] as? [[String: Any]] {
+        for key in ["results", "tracks", "items", "songs", "hits", "list"] {
+            if let arr = dict[key] as? [[String: Any]], !arr.isEmpty {
                 return arr
+            }
+            if let nested = dict[key] as? [String: Any] {
+                let inner = extractTrackList(from: nested)
+                if !inner.isEmpty { return inner }
             }
         }
         if let dataArr = dict["data"] as? [[String: Any]] {
             return dataArr
         }
         if let dataDict = dict["data"] as? [String: Any] {
-            for key in ["results", "tracks", "items", "songs"] {
-                if let arr = dataDict[key] as? [[String: Any]] {
-                    return arr
-                }
-            }
+            return extractTrackList(from: dataDict)
         }
         return []
     }
@@ -353,6 +363,9 @@ actor ModuleSourceRunner {
             return arr.compactMap { $0["name"] as? String }.joined(separator: ", ")
         }
         if let artistObj = item["artist"] as? [String: Any], let name = artistObj["name"] as? String {
+            return name
+        }
+        if let performer = item["performer"] as? [String: Any], let name = performer["name"] as? String {
             return name
         }
         return ""
