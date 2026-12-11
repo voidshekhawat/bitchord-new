@@ -1,5 +1,7 @@
 import Foundation
 import JavaScriptCore
+import UIKit
+import WebKit
 
 enum ModuleSourceKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case httpEndpoint = "HTTP / Addon URL"
@@ -47,9 +49,14 @@ actor ModuleSourceRunner {
     private var sources: [ModuleSourceConfig] = []
     private var preferLossless: Bool = true
 
+    private let browserUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+
     private let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 20
+        cfg.httpCookieStorage = HTTPCookieStorage.shared
+        cfg.httpCookieAcceptPolicy = .always
+        cfg.httpShouldSetCookies = true
         return URLSession(configuration: cfg)
     }()
 
@@ -253,17 +260,31 @@ actor ModuleSourceRunner {
         var req = URLRequest(url: url)
         req.assumesHTTP3Capable = false
         req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
-        req.setValue("BitChord-iOS/1.10", forHTTPHeaderField: "User-Agent")
+        req.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
         for (k, v) in customHeaders {
             req.setValue(v, forHTTPHeaderField: k)
         }
 
         let (data, resp) = try await session.data(for: req)
         let http = resp as? HTTPURLResponse
+        let bodyPreview = String(data: data.prefix(240), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
         if let http, !(200...299).contains(http.statusCode) {
-            let bodyPreview = String(data: data.prefix(160), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let suffix = bodyPreview.isEmpty ? "" : " (\(bodyPreview))"
+            let looksLikeHTML = bodyPreview.lowercased().contains("<html") || bodyPreview.lowercased().contains("<!doctype")
+            if (http.statusCode == 403 || http.statusCode == 503) && looksLikeHTML && customHeaders.isEmpty {
+                // Cloudflare / WAF challenge fallback via WKWebView
+                if let webData = try? await CloudflareWebFetcher.shared.fetchJSONData(url: url, userAgent: browserUserAgent),
+                   let webObj = try? JSONSerialization.jsonObject(with: webData) {
+                    return (nil, webObj)
+                }
+                throw NSError(domain: "ModuleSourceRunner", code: http.statusCode, userInfo: [
+                    NSLocalizedDescriptionKey: "Blocked by Cloudflare/WAF (HTTP \(http.statusCode))."
+                ])
+            }
+
+            let suffix = bodyPreview.isEmpty ? "" : " (\(bodyPreview.prefix(160)))"
             throw NSError(domain: "ModuleSourceRunner", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "Addon \(url.lastPathComponent) returned HTTP \(http.statusCode)\(suffix)."
             ])
@@ -513,5 +534,108 @@ actor ModuleSourceRunner {
             kbps: (dict["kbps"] as? Int) ?? 1411,
             headers: (dict["headers"] as? [String: String]) ?? [:]
         )
+    }
+}
+
+// MARK: - Cloudflare / WAF WKWebView Fallback
+
+@MainActor
+private final class CloudflareWebFetcher: NSObject, WKNavigationDelegate {
+    static let shared = CloudflareWebFetcher()
+
+    private var webView: WKWebView?
+    private var continuation: CheckedContinuation<Data, Error>?
+    private var pollTimer: Timer?
+    private var timeoutTimer: Timer?
+
+    func fetchJSONData(url: URL, userAgent: String) async throws -> Data {
+        cleanup()
+        return try await withCheckedThrowingContinuation { cont in
+            self.continuation = cont
+
+            let cfg = WKWebViewConfiguration()
+            cfg.websiteDataStore = .default()
+            let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
+            wv.customUserAgent = userAgent
+            wv.navigationDelegate = self
+            wv.alpha = 0.01
+            wv.isUserInteractionEnabled = false
+
+            if let windowScene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }),
+               let keyWindow = windowScene.windows.first(where: { $0.isKeyWindow }) ?? windowScene.windows.first {
+                keyWindow.addSubview(wv)
+            }
+
+            self.webView = wv
+            wv.load(URLRequest(url: url))
+
+            self.pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    self?.checkForJSON()
+                }
+            }
+            self.timeoutTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    self?.finish(with: .failure(NSError(domain: "CloudflareWebFetcher", code: 403, userInfo: [
+                        NSLocalizedDescriptionKey: "Timed out waiting for Cloudflare challenge."
+                    ])))
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        checkForJSON()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finish(with: .failure(error))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(with: .failure(error))
+    }
+
+    private func checkForJSON() {
+        guard let webView, continuation != nil else { return }
+        webView.evaluateJavaScript("document.body ? document.body.innerText : ''") { [weak self] value, _ in
+            Task { @MainActor in
+                guard let self, let text = value as? String else { return }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.hasPrefix("{") || trimmed.hasPrefix("["),
+                      let data = trimmed.data(using: .utf8),
+                      (try? JSONSerialization.jsonObject(with: data)) != nil else {
+                    return
+                }
+                WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                    for cookie in cookies {
+                        HTTPCookieStorage.shared.setCookie(cookie)
+                    }
+                    Task { @MainActor in
+                        self.finish(with: .success(data))
+                    }
+                }
+            }
+        }
+    }
+
+    private func finish(with result: Result<Data, Error>) {
+        guard let cont = continuation else { return }
+        continuation = nil
+        cleanup()
+        cont.resume(with: result)
+    }
+
+    private func cleanup() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        timeoutTimer?.invalidate()
+        timeoutTimer = nil
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView?.removeFromSuperview()
+        webView = nil
     }
 }
